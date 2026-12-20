@@ -26,6 +26,11 @@ jobs:
           cache: npm
       - name: Install deps
         run: npm ci
+      - name: Syntaxe JavaScript de GSIE Spatial
+        run: |
+          for script in QGISIA2/spatial/*.js; do
+            node --check "$script"
+          done
       - name: Typecheck
         run: npm run lint
       - name: Unit tests
@@ -73,6 +78,114 @@ jobs:
       - name: Release metadata consistency
         # The identity migration also aligned npm manifest and lock versions.
         run: python scripts/check_release_versions.py --strict-npm
+
+  spatial-clients:
+    name: GSIE Spatial (Chrome et panneau QGIS natif)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Installer PyQGIS, Processing et Playwright
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-qgis qgis-common qgis-providers python3-venv iproute2
+          test -f /usr/share/qgis/python/plugins/processing/__init__.py
+          command -v google-chrome
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/playwright"
+          "$RUNNER_TEMP/playwright/bin/python" -m pip install playwright==1.52.0
+      - name: Vérifier les échanges Aurore et Atlas sur la boucle locale
+        shell: bash
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/gsie-qt"
+          # Seule l'interface locale est active. Les tests s'exécutent sans privilèges.
+          sudo unshare --net bash -eu -c '
+            ip link set lo up
+            exec sudo -u "$SUDO_USER" -- "$@"
+          ' -- /usr/bin/env \
+            QT_QPA_PLATFORM=offscreen \
+            XDG_RUNTIME_DIR="$RUNNER_TEMP/gsie-qt" \
+            XDG_CONFIG_HOME="$RUNNER_TEMP/gsie-qt" \
+            PYTHONPATH="$GITHUB_WORKSPACE:/usr/share/qgis/python/plugins" \
+            GSIE_BROWSER_PYTHON="$RUNNER_TEMP/playwright/bin/python" \
+            GSIE_TEST_CAPTURES="$RUNNER_TEMP/gsie-captures" \
+            GSIE_CHROMIUM="$(command -v google-chrome)" \
+            /usr/bin/python3 scripts/smoke_spatial_clients.py
+
+      - name: Conserver les captures du projet synthétique
+        uses: actions/upload-artifact@v4
+        with:
+          name: GSIE-Spatial-captures
+          path: ${{ runner.temp }}/gsie-captures/*.png
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Tester en option une inférence Ollama locale dans les deux vues
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[test-ollama]')
+        timeout-minutes: 10
+        env:
+          GSIE_TEST_OLLAMA: qwen2.5:0.5b
+        run: |
+          set -euo pipefail
+          docker run -d --name gsie-local-model -p 127.0.0.1:11434:11434 \
+            -e OLLAMA_NO_CLOUD=1 -e OLLAMA_CONTEXT_LENGTH=4096 ollama/ollama@sha256:d77166071334b4e4f1047054cbf9492e444b2d34dcd4b4dea571ef3aeeed896d
+          trap 'docker rm -f gsie-local-model >/dev/null' EXIT
+          curl --retry 12 --retry-all-errors --retry-delay 2 --max-time 8 -fsS http://127.0.0.1:11434/api/version
+          docker exec gsie-local-model ollama pull "$GSIE_TEST_OLLAMA" > "$RUNNER_TEMP/ollama-pull.log" 2>&1 || {
+            tail -c 900 "$RUNNER_TEMP/ollama-pull.log"
+            exit 1
+          }
+          docker exec gsie-local-model ollama list
+          export QT_QPA_PLATFORM=offscreen
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/gsie-qt"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/gsie-qt"
+          export PYTHONPATH="$GITHUB_WORKSPACE:/usr/share/qgis/python/plugins"
+          export GSIE_BROWSER_PYTHON="$RUNNER_TEMP/playwright/bin/python"
+          export GSIE_CHROMIUM="$(command -v google-chrome)"
+          /usr/bin/python3 scripts/smoke_spatial_clients.py
+
+  spatial-desktop:
+    name: QGIS Desktop (profil temporaire et affichage virtuel)
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[test-desktop]')
+    needs: artifact
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: QGISIA2-plugin
+          path: plugin-release
+      - name: Installer et tester le ZIP dans QGIS Desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qgis python3-qgis qgis-providers xvfb xauth
+          export GSIE_DESKTOP_TEST_DIR="$(mktemp -d "$RUNNER_TEMP/desktop.XXXXXX")"
+          export HOME="$GSIE_DESKTOP_TEST_DIR/home"
+          export QGIS_PLUGIN_SHOW_DOCK_ON_STARTUP=0 GEOAI_DISABLE_BROWSER_LAUNCH=1 QGISIA_PORT=0
+          export LIBGL_ALWAYS_SOFTWARE=1
+          plugins="$GSIE_DESKTOP_TEST_DIR/profiles/GSIE/python/plugins"
+          mkdir -p "$HOME" "$plugins"
+          touch "$GSIE_DESKTOP_TEST_DIR/.gsie-disposable"
+          (cd plugin-release && sha256sum -c QGISIA2.zip.sha256)
+          unzip -q plugin-release/QGISIA2.zip -d "$plugins"
+          trap 'cat "$GSIE_DESKTOP_TEST_DIR/checks.log" || true' EXIT
+          timeout -k 5s 90s xvfb-run -a -s "-screen 0 1440x900x24" qgis \
+            --nologo --noversioncheck --noplugins --profiles-path "$GSIE_DESKTOP_TEST_DIR" \
+            --profile GSIE --code "$GITHUB_WORKSPACE/scripts/smoke_spatial_desktop.py"
+          grep -Fxq PASS "$GSIE_DESKTOP_TEST_DIR/checks.log"
+          cp "$GSIE_DESKTOP_TEST_DIR/desktop.png" "$RUNNER_TEMP/desktop.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GSIE-Spatial-Desktop
+          path: ${{ runner.temp }}/desktop.png
+          retention-days: 7
 
   mcp-evals:
     name: MCP stdio and offline evaluation (blocking)
@@ -137,6 +250,13 @@ jobs:
           mkdir -p artifact-check
           unzip -q dist/QGISIA2.zip -d artifact-check
           test -f artifact-check/QGISIA2/geoai_assistant.py
+          for asset in index.html app.js art.js icons.js app.css marque.svg aurore.webp \
+            fonts/{Inter,Manrope}_{400Regular,700Bold}.woff fonts/{inter,manrope}-OFL.txt; do
+            test -f "artifact-check/QGISIA2/spatial/$asset" || { echo "Fichier absent : $asset"; exit 1; }
+          done
+          for module in runtime sessions native api ollama; do
+            test -f "artifact-check/QGISIA2/spatial_$module.py"
+          done
           # Ce qui ne doit jamais etre livre.
           ! find artifact-check -name '__pycache__' -o -name '*.pyc' | grep -q .
           ! test -d artifact-check/QGISIA2/vendor

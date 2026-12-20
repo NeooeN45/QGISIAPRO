@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="theme-color" content="#070b1f">
+<meta name="robots" content="noindex,nofollow">
+<meta name="description" content="Conversez avec votre projet QGIS depuis votre navigateur ou le panneau intégré.">
+<title>GSIE Spatial · Assistant QGIS</title>
+<link rel="icon" href="marque.svg">
+<link rel="preload" href="aurore.webp" as="image">
+<link rel="stylesheet" href="app.css">
+<script defer src="icons.js"></script><script defer src="art.js"></script><script defer src="app.js"></script>
+</head>
+<body data-view="aurore">
+<a class="skip" href="#prompt">Écrire une demande</a>
+<div class="landscape" aria-hidden="true"><div class="sky"></div><canvas id="relief"></canvas></div>
+<header>
+ <div class="brand"><img src="marque.svg" width="36" height="36" alt=""><span>GSIE <b>Spatial</b></span></div>
+ <nav id="variants" aria-label="Ouvrir une autre vue">
+  <button data-view="aurore" aria-pressed="true" title="Aurore · Navigateur"><i data-i="web"></i>Aurore</button>
+  <button data-view="atlas" aria-pressed="false" title="Atlas · Panneau QGIS"><i data-i="dock"></i>Atlas</button>
+ </nav>
+ <div class="tools">
+  <button class="ic" data-act="new" title="Nouvelle discussion" aria-label="Nouvelle discussion"><i data-i="new"></i></button>
+  <button class="ic" data-act="history" title="Historique" aria-label="Historique"><i data-i="history"></i></button>
+  <button class="ic" data-act="settings" title="Réglages et premier lancement" aria-label="Réglages et premier lancement"><i data-i="settings"></i></button>
+ </div>
+</header>
+<main id="stage">
+ <section id="chat" aria-label="Assistant GSIE Spatial">
+  <div id="welcome">
+   <div class="orb" aria-hidden="true"><canvas id="globe" width="440" height="440"></canvas></div>
+   <h1>Bonjour<em>.</em></h1>
+   <p>Que souhaitez-vous faire dans QGIS&nbsp;?</p>
+  </div>
+  <div id="conversation" role="log" aria-label="Discussion partagée" aria-live="polite" tabindex="0" hidden></div>
+  <div id="entry">
+   <div id="recover" hidden>Autre version reçue. <button data-act="recover">Récupérer ma saisie</button></div>
+   <form id="composer" autocomplete="off">
+    <textarea id="prompt" rows="1" maxlength="8192" spellcheck="true" aria-label="Votre demande" placeholder="Posez une question ou décrivez une tâche…"></textarea>
+    <div class="baseline">
+     <button type="button" class="ic plus" data-act="add" aria-label="Actions sur les couches" title="Actions sur les couches"><i data-i="plus"></i></button>
+     <button type="button" class="project" data-act="layers" title="Voir les couches du projet"><i data-i="layers"></i><span id="context-name">Projet QGIS</span><i data-i="down"></i></button>
+     <button type="button" class="model" data-act="connect" title="Choisir le modèle"><i data-i="cpu"></i><span id="model-name">Outils QGIS</span><i data-i="down"></i></button>
+     <button class="submit" id="send" disabled type="submit" aria-label="Envoyer" title="Envoyer"><i data-i="send"></i></button>
+    </div>
+   </form>
+   <div id="suggestions" aria-label="Demandes à essayer">
+    <button data-ask="compare"><i data-i="compare"></i>Comparer des couches</button>
+    <button data-ask="check"><i data-i="check"></i>Contrôler la couche</button>
+    <button data-ask="buffer"><i data-i="buffer"></i>Créer un tampon</button>
+   </div>
+  </div>
+ </section>
+</main>
+<footer>
+ <div id="where" role="status"><i data-i="web"></i><span>Connexion à QGIS…</span></div>
+ <button class="caption" data-act="about"><i data-i="info"></i><span id="privacy">Session du projet</span></button>
+ <button class="caption" id="engine" data-act="connect"><i data-i="cpu"></i>Configurer l’IA</button>
+</footer>
+<dialog id="dialog" aria-labelledby="modal-title"><div id="modal"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<noscript>Activez JavaScript pour utiliser GSIE Spatial.</noscript>
+</body></html>
