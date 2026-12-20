@@ -1,0 +1,38 @@
+name: GSIE Spatial Rust POC
+
+on:
+  pull_request:
+    paths:
+      - 'prototypes/gsie-spatial-rust/**'
+      - '.github/workflows/gsie-spatial-rust-poc.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  raster-poc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: prototypes/gsie-spatial-rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record toolchain
+        run: |
+          rustc --version
+          cargo --version
+          python3 --version
+      - name: Rust unit tests
+        run: cargo test --locked --offline
+      - name: Build release
+        run: cargo build --release --locked --offline
+      - name: Python reference tests
+        run: python3 -m unittest -v
+      - name: Rust and Python parity (250k and 1m cells)
+        run: |
+          python3 benchmark.py --rust-binary target/release/gsie-spatial-rust-poc --cells 250000 --parity-only
+          python3 benchmark.py --rust-binary target/release/gsie-spatial-rust-poc --cells 1000000 --parity-only
+      - name: Smoke benchmark (not a performance gate)
+        run: python3 benchmark.py --rust-binary target/release/gsie-spatial-rust-poc --cells 250000 --repeat 7
