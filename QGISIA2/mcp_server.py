@@ -19,6 +19,13 @@ Dependances :
 Usage CLI (stdio) :
     python -m QGISIA2.mcp_server
 
+Mode local sans QGIS ni HTTP (optionnel) :
+    QGISIA_MCP_MODE=headless python -m QGISIA2.mcp_server
+
+Le mode par défaut reste "bridge" et conserve le catalogue historique.
+Le mode "headless" ne publie que les outils déterministes explicitement
+autorisés ; il ne charge ni PyQGIS, ni clé API, ni source réseau.
+
 Configuration Claude Desktop (`claude_desktop_config.json`) :
     {
       "mcpServers": {
@@ -33,6 +40,7 @@ Configuration Claude Desktop (`claude_desktop_config.json`) :
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
@@ -44,6 +52,20 @@ except ImportError:  # pragma: no cover - fallback import absolu (standalone)
 
 # Default bridge URL (overridable via env var)
 DEFAULT_BRIDGE_URL = os.environ.get("QGISIA_BRIDGE_URL", "http://localhost:8157")
+DEFAULT_MCP_MODE = "bridge"
+
+# Liste d'autorisation volontairement fermée : aucun outil QGIS, réseau,
+# fichier ou exécution de script dans le profil headless.
+HEADLESS_TOOLS = {
+    "predictTrend": "predict_trend",
+    "parseVoiceIntent": "parse_voice_intent",
+}
+
+
+def _validate_mode(mode: str) -> str:
+    if mode not in ("bridge", "headless"):
+        raise ValueError("QGISIA_MCP_MODE doit valoir 'bridge' ou 'headless'")
+    return mode
 
 
 # ─── Catalogue des outils exposes en MCP ──────────────────────────────────────
@@ -799,6 +821,106 @@ def get_tool(name: str) -> Optional[McpToolSpec]:
     return next((t for t in TOOL_CATALOG if t.name == name), None)
 
 
+def available_tools(mode: str = DEFAULT_MCP_MODE) -> list[McpToolSpec]:
+    """Catalogue effectif du profil d'exécution, sans détection réseau."""
+    _validate_mode(mode)
+    if mode == "headless":
+        return [tool for tool in TOOL_CATALOG if tool.name in HEADLESS_TOOLS]
+    return list(TOOL_CATALOG)
+
+
+def _headless_schema(spec: McpToolSpec) -> dict[str, Any]:
+    """Contrat borné et sans propriétés implicites pour les outils locaux."""
+    if spec.name == "predictTrend":
+        return {
+            "type": "object",
+            "properties": {
+                "points": {
+                    "type": "array", "minItems": 2, "maxItems": 10000,
+                    "items": {
+                        "type": "array", "minItems": 2, "maxItems": 2,
+                        "items": {"type": "number", "minimum": -1e12, "maximum": 1e12},
+                    },
+                    "description": "Couples [t, valeur], t strictement croissant.",
+                },
+                "horizon": {"type": "integer", "minimum": 0, "maximum": 365, "default": 3},
+            },
+            "required": ["points"],
+            "additionalProperties": False,
+        }
+    return {
+        "type": "object",
+        "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 4096}},
+        "required": ["text"],
+        "additionalProperties": False,
+    }
+
+
+def _headless_description(spec: McpToolSpec) -> str:
+    if spec.name == "predictTrend":
+        return (
+            "Calculate a linear trend from user-provided temporal observations. "
+            "Local, deterministic extrapolation; not a validated environmental forecast."
+        )
+    return (
+        "Parse text into a proposed cartographic action; does not execute the action. "
+        "Local, deterministic keyword matching."
+    )
+
+
+def _validated_headless_arguments(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Applique les mêmes bornes aux appels directs, même sans SDK MCP."""
+    if not isinstance(arguments, dict):
+        raise ValueError("Les arguments doivent être un objet JSON")
+    if name == "parseVoiceIntent":
+        if set(arguments) != {"text"}:
+            raise ValueError("text est le seul argument autorisé")
+        value = arguments["text"]
+        if not isinstance(value, str) or not 1 <= len(value) <= 4096:
+            raise ValueError("text doit contenir entre 1 et 4096 caractères")
+        return {"text": value}
+    if "points" not in arguments or not set(arguments) <= {"points", "horizon"}:
+        raise ValueError("points est requis ; seul horizon est optionnel")
+    points = arguments["points"]
+    horizon = arguments.get("horizon", 3)
+    if type(horizon) is not int or not 0 <= horizon <= 365:
+        raise ValueError("horizon doit être un entier entre 0 et 365")
+    if not isinstance(points, list) or not 2 <= len(points) <= 10000:
+        raise ValueError("points doit contenir entre 2 et 10000 couples")
+    validated = []
+    for pair in points:
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError("Chaque point doit être un couple [t, valeur]")
+        if any(
+            type(v) not in (int, float) or not -1e12 <= v <= 1e12 or not math.isfinite(v)
+            for v in pair
+        ):
+            raise ValueError("Les coordonnées doivent être des nombres finis bornés")
+        t, value = map(float, pair)
+        if validated and t <= validated[-1][0]:
+            raise ValueError("Les temps t doivent être strictement croissants")
+        validated.append([t, value])
+    return {"points": validated, "horizon": horizon}
+
+
+def _run_headless_tool(spec: McpToolSpec, arguments: dict[str, Any]) -> str:
+    """Exécution locale, à l'exclusion de toute ressource externe."""
+    native_name = HEADLESS_TOOLS.get(spec.name)
+    if native_name is None:
+        raise ValueError(f"Outil non disponible sans bridge QGIS : {spec.name}")
+    args = _validated_headless_arguments(spec.name, arguments)
+    try:
+        from .native_tools import execute_native_tool
+    except ImportError:  # mode module autonome
+        from native_tools import execute_native_tool
+
+    def forbid_network(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("Les accès réseau sont interdits en mode headless")
+
+    result = json.loads(execute_native_tool(native_name, args, get_json=forbid_network))
+    return json.dumps({"ok": True, "result": result}, ensure_ascii=False, allow_nan=False)
+
+
 # ─── Pont HTTP vers le bridge QGIS ────────────────────────────────────────────
 
 
@@ -861,6 +983,7 @@ async def dispatch_tool_call(
     *,
     bridge_url: str = DEFAULT_BRIDGE_URL,
     http_client: Any = None,
+    mode: str = DEFAULT_MCP_MODE,
 ) -> str:
     """
     Resout un appel d'outil MCP : valide le nom, construit le payload,
@@ -868,9 +991,13 @@ async def dispatch_tool_call(
 
     Pure fonction testable sans le SDK MCP.
     """
+    _validate_mode(mode)
     spec = get_tool(name)
     if spec is None:
         raise ValueError(f"Outil MCP inconnu : {name}")
+
+    if mode == "headless":
+        return _run_headless_tool(spec, arguments)
 
     payload = spec.payload_builder(arguments or {})
     return await call_bridge(
@@ -881,16 +1008,16 @@ async def dispatch_tool_call(
     )
 
 
-def list_tool_specs() -> list[dict[str, Any]]:
+def list_tool_specs(mode: str = DEFAULT_MCP_MODE) -> list[dict[str, Any]]:
     """Format JSON serialisable du catalogue (pour debug et tests)."""
     return [
         {
             "name": t.name,
-            "description": t.description,
-            "inputSchema": t.input_schema,
+            "description": _headless_description(t) if mode == "headless" else t.description,
+            "inputSchema": _headless_schema(t) if mode == "headless" else t.input_schema,
             "endpoint": t.endpoint,
         }
-        for t in TOOL_CATALOG
+        for t in available_tools(mode)
     ]
 
 
@@ -913,21 +1040,26 @@ def run_stdio_server() -> None:
             f"SDK 'mcp' non installe : {e}. Installe via 'pip install mcp'.",
         ) from e
 
+    mode = _validate_mode(os.environ.get("QGISIA_MCP_MODE", DEFAULT_MCP_MODE))
     server: Any = Server("qgisia-plus")
 
     @server.list_tools()
     async def _list_tools() -> list[Tool]:
         return [
             Tool(
-                name=spec.name,
-                description=spec.description,
-                inputSchema=spec.input_schema,
+                name=spec["name"],
+                description=spec["description"],
+                inputSchema=spec["inputSchema"],
             )
-            for spec in TOOL_CATALOG
+            for spec in list_tool_specs(mode)
         ]
 
     @server.call_tool()
     async def _call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
+        if mode == "headless":
+            # Laisser le SDK traduire l'exception en véritable erreur MCP.
+            result = await dispatch_tool_call(name, arguments or {}, mode=mode)
+            return [TextContent(type="text", text=result)]
         try:
             text = await dispatch_tool_call(name, arguments or {})
             return [TextContent(type="text", text=text)]
@@ -943,3 +1075,4 @@ def run_stdio_server() -> None:
 
 if __name__ == "__main__":  # pragma: no cover
     run_stdio_server()
+

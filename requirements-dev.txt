@@ -1,4 +1,5 @@
-# Outillage de développement / CI.
+# Environnement de développement complet avec dépendances runtime.
+# Pour les gates hors ligne de la CI, utiliser requirements-ci.txt.
 -r requirements.txt
 
 ruff==0.6.9

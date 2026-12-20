@@ -1878,7 +1878,7 @@ export default function SettingsModal({
                           type="text"
                           value={normalizedLocalSettings.openrouterAppName}
                           onChange={(e) => setLocalSettings((current) => ({ ...current, openrouterAppName: e.target.value }))}
-                          placeholder="GeoSylva AI"
+                          placeholder="GSIE Spatial"
                           className="w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-xs text-white outline-none transition-all placeholder:text-white/25 focus:border-purple-500/40"
                         />
                       </div>
