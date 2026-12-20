@@ -88,9 +88,15 @@ def _transcript(turns):
                 or result.get("answer") or result.get("final_answer") or result.get("text")
                 or result.get("message") or result.get("summary") or "Aucune réponse textuelle.")
         label = f' <span style="color:#ffdcab">· {status}</span>' if status else ""
-        output.append('<p><b style="color:#9fe0ff">GSIE Spatial</b>' + label + '<br>' + _text(text) + '</p>')
         if result.get("report_markdown"):
-            output.append('<p style="color:#c8d6f1">' + _text(result["report_markdown"]) + '</p>')
+            summary = _text(text).replace(" Nouvelle version. ", "<br><b>Nouvelle version.</b> ", 1)
+            output.append(
+                '<p><b style="color:#9fe0ff;font-size:16px">Bilan de livraison</b>' + label +
+                '<br>' + summary + '</p><p><a href="gsie:aurore">'
+                '<span style="color:#c8baff">Consulter le bilan complet dans Aurore ↗</span></a></p>'
+            )
+        else:
+            output.append('<p><b style="color:#9fe0ff">GSIE Spatial</b>' + label + '<br>' + _text(text) + '</p>')
     return "".join(output)
 
 
@@ -177,6 +183,7 @@ class SpatialNativePanel(QWidget):
         self.log = QTextBrowser(self)
         self.log.setOpenExternalLinks(False)
         self.log.setOpenLinks(False)
+        self.log.anchorClicked.connect(lambda url: self.open_browser() if url == QUrl("gsie:aurore") else None)
         self.log.setAccessibleName("Conversation")
         self.log.setMinimumHeight(85)
         layout.addWidget(self.log, 1)

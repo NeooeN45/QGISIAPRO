@@ -134,15 +134,21 @@ class NativePanelTest(unittest.TestCase):
             "status": "review", "content": "<b>À contrôler</b>", "report_markdown": "# Rapport",
         })
         p.poll()
-        self.wait(lambda: "# Rapport" in p.log.toPlainText())
+        self.wait(lambda: "Bilan de livraison" in p.log.toPlainText())
         self.assertIn("<b>À contrôler</b>", p.log.toPlainText())
+        self.assertIn("Consulter le bilan complet dans Aurore", p.log.toPlainText())
+        self.assertNotIn("# Rapport", p.log.toPlainText())
+        from qgis.PyQt.QtCore import QUrl
+        p.log.anchorClicked.emit(QUrl("gsie:aurore"))
+        self.wait(lambda: len(self.switches) == 2 and p._writer is None)
         before = p.active
         p.new_button.click()
         self.wait(lambda: p.active != before)
         self.assertEqual(p.history.count(), 2)
         p.history.activated.emit(0)
         self.wait(lambda: p.active == before)
-        self.assertIn("# Rapport", p.log.toPlainText())
+        self.assertIn("Bilan de livraison", p.log.toPlainText())
+        self.assertNotIn("# Rapport", p.log.toPlainText())
 
     def test_remote_conflict(self):
         p = self.panel

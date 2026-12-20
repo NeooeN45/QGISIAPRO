@@ -55,6 +55,17 @@
     input.style.height = Math.min(input.scrollHeight, 142) + 'px';
     controls();
   }
+  // Only render the two-column table and headings in a local delivery note.
+  // All other text, including names coming from QGIS, stays inert.
+  function reportPreview(markdown) {
+    return markdown.split('\n').map(line => {
+      const row = /^\|([^|]+)\|([^|]+)\|$/.exec(line);
+      if (row && /^[-: ]+$/.test(row[1])) return '';
+      if (row) return '<div class="metric"><span>' + esc(row[1]) + '</span><b>' + esc(row[2]) + '</b></div>';
+      if (/^#{1,2} /.test(line)) return '<h4>' + esc(line.replace(/^#+ /, '')) + '</h4>';
+      return line ? '<div>' + esc(line) + '</div>' : '';
+    }).join('');
+  }
   function transcript(c) {
     const turns = c ? c.turns : [];
     const key = JSON.stringify([state.epoch, state.active, turns]);
@@ -66,20 +77,23 @@
       let answer = '<div class="state"><span class="loading"></span>Traitement en cours…</div>';
       if (r) {
         const content = r.content || r.answer || r.message || r.text || r.final_answer || r.error || r.summary || '';
-        answer = '<div class="copytext">' + esc(content) + '</div>';
+        const summary = r.report_markdown ? esc(content).replace(' Nouvelle version. ',
+          '<br><br><b>Nouvelle version.</b> ') : esc(content);
+        answer = (r.report_markdown ? '<h3>Bilan de livraison</h3>' : '') +
+          '<div class="copytext">' + summary + '</div>';
         if (r.paused && r.question && !content.includes(r.question))
           answer += '<p><b>' + esc(r.question) + '</b></p>';
         if (r.paused && i === turns.length - 1)
           answer += '<div class="actions">' + r.options.map((o, n) =>
             '<button class="sub" data-option="' + n + '">' + esc(o) + '</button>').join('') + '</div>';
-        if (r.report_markdown) answer += '<details><summary>Consulter le bilan</summary><div class="copytext">' +
-          esc(r.report_markdown) + '</div></details><div class="actions"><button class="sub" data-report="' +
+        if (r.report_markdown) answer += '<details><summary>Consulter le bilan</summary><div class="note-preview">' +
+          reportPreview(r.report_markdown) + '</div></details><div class="actions"><button class="sub" data-report="' +
           i + '">' + icon('note') + 'Télécharger le bilan</button></div>';
         if (r.status === 'needs_input' && !r.paused && state.model.mode === 'tools')
           answer += '<button class="sub" data-act="connect">Choisir un modèle</button>';
         const engine = r.engine === 'api' || r.engine === 'ollama' ? r.model : 'Outils QGIS';
         answer += '<div class="foot">' + esc(engine) +
-          (r.status === 'failed' ? ' · Échec' : r.status === 'review' ? ' · À vérifier' : '') + '</div>';
+          (r.status === 'failed' ? ' · Échec' : r.status === 'review' ? ' · À vérifier' : r.status === 'partial' ? ' · Résultat partiel' : '') + '</div>';
       }
       return '<div class="turn user"><div class="bubble">' + esc(query) +
         '</div></div><div class="turn bot"><img src="marque.svg" alt="GSIE Spatial"><div class="bubble">' +
@@ -113,6 +127,7 @@
     $('#model-name').textContent = state.model.label;
     $('#engine').innerHTML = icon(state.model.mode === 'api' ? 'cloud' : 'cpu') +
       ({tools:'Configurer l’IA', ollama:'IA locale', api:'API distante'})[state.model.mode];
+    $('footer').dataset.remote = String(state.model.mode === 'api');
     $('#privacy').textContent = state.model.mode === 'api' ? 'Traitement distant' : 'Session locale';
     transcript(c);
     resize();
@@ -160,7 +175,8 @@
     timer = setTimeout(() => write(saveDraft), 250);
   }
   function start(query) {
-    if (!query.trim() || writing || running() || !state) return;
+    if (!query.trim() || !state) return;
+    if (writing || running()) return notice('Attendez la fin de la synchronisation ou du traitement.');
     const rev = revision;
     const id = state.active, epoch = state.epoch;
     clearTimeout(timer);
@@ -246,7 +262,7 @@
       '<input id="distance" type="number" step="any" min="0.01" value="25">' +
       '<p class="muted">Le résultat sera ajouté comme couche temporaire. La source reste intacte.</p>' :
       '<p class="muted">Examine les géométries, les valeurs manquantes et la projection.</p>') +
-      primary('run-tool', kind === 'buffer' ? 'Créer la couche temporaire' : 'Lancer le contrôle'));
+      primary('run-tool', kind === 'buffer' ? 'Créer la couche temporaire' : kind === 'compare' ? 'Comparer les versions' : 'Lancer le contrôle'));
     $('[data-act="run-tool"]').onclick = () => {
       const source = rows.find(l => l.id === $('#source').value);
       let query = 'Contrôle la couche ' + source.name;
@@ -263,6 +279,7 @@
         query = 'Crée un tampon de ' + meters + ' m autour de ' + source.name;
       }
       if (running()) return notice('Attendez la fin du traitement en cours.');
+      if (input.value.trim() && input.value.trim() !== query) backup = input.value;
       start(query);
     };
   }
@@ -379,7 +396,9 @@
         edited(); input.focus(); return;
       }
       case 'add': case 'layers': return openLayers(d.act);
-      case 'catalog': return start('Liste les couches');
+      case 'catalog':
+        if (input.value.trim()) backup = input.value;
+        return start('Liste les couches');
       case 'about':
         return modal('Votre session QGIS', '<p>Aurore et Atlas partagent les messages, le brouillon et le moteur tant que ce projet reste ouvert sur cet ordinateur.</p>' +
           '<p>Les discussions restent en mémoire et expirent après 12 h d’inactivité. Changer de projet ou arrêter l’extension efface la session et la clé. Téléchargez les bilans à conserver.</p>' +
@@ -391,7 +410,7 @@
     const button = event.target.closest('button');
     if (!button || button.disabled) return;
     Promise.resolve().then(() => action(button)).catch(e => {
-      if ($('#options')) $('#options p') && ($('#options p').textContent = 'Sélectionnez un autre moteur ou réessayez.');
+      if ($('#options p')) $('#options p').textContent = 'Sélectionnez un autre moteur ou réessayez.';
       notice(e.message || 'Action indisponible.');
     });
   });

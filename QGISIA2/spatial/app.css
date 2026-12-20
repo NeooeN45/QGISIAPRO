@@ -247,3 +247,9 @@ body[data-view=atlas].working #suggestions{display:none}
 }
 @media(max-height:405px){#welcome,footer,body[data-view=atlas] footer{display:none}#composer{padding:8px}#chat{overflow:auto}}
 @media(max-width:370px){.brand{font-size:1rem}.tools .ic{width:35px}.model svg:first-child{display:none}.model{font-size:.83rem}#modal .segment button{font-size:.8rem}.caption{font-size:.75rem}}
+.note-preview{line-height:1.55;border-left:2px solid #879eff4d;padding-left:14px;margin:12px 0}
+.note-preview h4{font-size:.97rem;color:#f5f6ff;margin:14px 0 7px}
+.note-preview .metric{display:flex;justify-content:space-between;gap:14px;padding:5px 0;border-bottom:1px solid #d5daff17}
+.note-preview .metric b{font-variant-numeric:tabular-nums}
+#toast{bottom:12px}
+#options .primary{margin-bottom:15px}
