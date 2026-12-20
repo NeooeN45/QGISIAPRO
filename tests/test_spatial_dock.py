@@ -107,6 +107,8 @@ class SpatialDockTests(unittest.TestCase):
         self.assertEqual(self.server.spatial_switch("aurore"), {"ok": True, "view": "aurore", "engine": "browser"})
         self.assertEqual(self.desktop.openUrl.call_args.args[0].toString(),
                          "http://127.0.0.1:57217/spatial/index.html?view=aurore")
+        self.assertTrue(self.server.spatial_switch("settings")["ok"])
+        self.assertTrue(c.external_ui_url.endswith("?view=aurore#settings"))
         self.assertEqual(self.server.spatial_switch("atlas")["engine"], "native")
         self.assertIs(c.dock, original)
         self.assertFalse(c.dock.isHidden())
@@ -150,7 +152,7 @@ class SpatialDockTests(unittest.TestCase):
 
     def test_only_known_views_on_gui_thread(self):
         c = self.controller
-        for target in ("settings", "classic", None, "file:///untrusted", "https://example.org"):
+        for target in ("classic", None, "file:///untrusted", "https://example.org"):
             self.assertFalse(c.switch_spatial(target)["ok"])
         with ThreadPoolExecutor(1) as pool:
             self.assertFalse(pool.submit(c.switch_spatial, "aurore").result()["ok"])

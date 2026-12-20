@@ -5096,15 +5096,15 @@ class GeoAIAssistant:
 
     def switch_spatial(self, view):
         """Switch surfaces without recreating the server, sessions or dock."""
-        if view not in ("atlas", "aurore"):
+        if view not in ("atlas", "aurore", "settings"):
             return {"ok": False, "error": "Vue inconnue. Choisissez Atlas ou Aurore."}
         if self._unloading or QThread.currentThread() != self.main_thread_executor.thread():
             return {"ok": False, "error": "L’interface de QGIS est indisponible."}
         if not os.path.isfile(self._spatial_entrypoint()):
             return {"ok": False, "error": "Interface GSIE Spatial absente. Réinstallez l’extension complète."}
         try:
-            if view == "aurore":
-                if not self._open_external_ui():
+            if view in ("aurore", "settings"):
+                if not self._open_external_ui(view):
                     return {"ok": False, "error": "Ouverture du navigateur refusée. Atlas reste disponible."}
                 return {"ok": True, "view": view, "engine": "browser"}
 

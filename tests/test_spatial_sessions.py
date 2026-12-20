@@ -249,3 +249,20 @@ def test_caps_refuse_before_execution_without_silent_history_loss(monkeypatch):
     monkeypatch.setattr(mod, "MAX_RECEIPTS", 1)
     send(s, "delete")
     assert_status(429, start, s, "new")
+
+
+def test_expire_pauses_only_retires_matching_unresolved_choice():
+    s = SpatialSessions()
+    for cid in ("one", "two"):
+        start(s, rid=cid, cid=cid)
+        s.finish(cid, cid, {"paused": True, "session_id": cid, "question": "Champ ?", "options": ["ref"]})
+    before = s.snapshot()
+    s.expire_pauses({"one"})
+    after = s.snapshot()
+    assert after["version"] == before["version"] + 1
+    assert after["conversations"][1] == before["conversations"][1]
+    result = after["conversations"][0]["turns"][0]["result"]
+    assert result["reason"] == "clarification_expired" and "session_id" not in result
+    assert_status(409, send, s, "respond", "one", selected_option="ref", request_id="r")
+    s.expire_pauses({"one"})
+    assert s.snapshot() == after

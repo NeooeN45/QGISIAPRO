@@ -142,6 +142,24 @@ class SpatialSessions:
             self._version += 1
             return self._state()
 
+    def expire_pauses(self, ids):
+        """Retire unresolved choices once their server-side context is gone."""
+        with self._lock:
+            changed = False
+            for chat in self._chats.values():
+                turns = chat["turns"]
+                if not turns:
+                    continue
+                pending = turns[-1]["result"]
+                if pending and pending.get("paused") and pending["session_id"] in ids:
+                    turns[-1]["result"] = {
+                        "status": "failed", "reason": "clarification_expired",
+                        "content": pending["question"] + " Ce choix a expiré. Relancez la demande.",
+                    }
+                    changed = True
+            if changed:
+                self._version += 1
+
     def _remove(self, cid):
         del self._chats[cid], self._touched[cid]
         if cid == self._active:

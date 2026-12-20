@@ -87,6 +87,7 @@ def turn(runtime, rid, query=None, choice=None):
     assert initial["conversations"][0]["turns"][-1]["result"] is None
     state = wait_done(runtime)
     assert SECRET not in json.dumps([initial, state])
+    assert "session_id" not in json.dumps([initial, state])
     return state["conversations"][0]["turns"][-1]["result"]
 
 
@@ -108,12 +109,12 @@ def test_poll_and_switch_retain_draft_and_local_clarification(runtime):
     assert s == {k: state[k] for k in ("version", "model", "epoch")}
     check_error(503, runtime.dispatch, "POST", "/api/spatial/switch", {"view": "atlas"})
     runtime.server.spatial_switch = Mock(return_value={"ok": True})
-    for view in ("atlas", "aurore"):
+    for view in ("atlas", "aurore", "settings"):
         assert runtime.dispatch("POST", "/api/spatial/switch", {"view": view}) == (200, {"ok": True})
         assert runtime.state() == state
         runtime.server.spatial_switch.assert_called_with(view)
     p = turn(runtime, "r1", "Contrôle")
-    assert p["status"] == "paused" and p["session_id"].startswith("local-")
+    assert p["status"] == "paused" and "session_id" not in p and len(runtime.assistant.pending) == 1
     check_error(400, action, runtime, "respond", selected_option="Nord", request_id="r2")
     done = turn(runtime, "r2", choice=p["options"][1])
     assert done["status"] == "completed" and done["evidence"]["inspected"] == 1
@@ -201,8 +202,8 @@ def test_api_pause_resumes_without_storing_credentials_or_tool_messages(runtime,
     monkeypatch.setattr(spatial_api, "chat", Mock(side_effect=[ask(), reply("Fini")]))
     configure(runtime, **API)
     pause = turn(runtime, "one", "Aide-moi")
-    sid = pause["session_id"]
-    assert sid in runtime.paused
+    assert "session_id" not in pause
+    sid = next(iter(runtime.paused))
     hold = agent_tools._AGENT_SESSIONS[sid]
     assert hold["api_keys"] == {} and SECRET not in repr(hold)
     assert hold["spatial_readonly"] is True
@@ -217,7 +218,8 @@ def test_switch_provider_clears_paused_tool_state_and_invalidates_bound_chat(run
     monkeypatch.setattr(spatial_api, "chat", Mock(side_effect=[ask()]))
     config = configure(runtime, **API)
     chat = runtime._tool_chat(config["epoch"], "api", "openai")
-    sid = turn(runtime, "first", "Bonjour")["session_id"]
+    turn(runtime, "first", "Bonjour")
+    sid = next(iter(runtime.paused))
     configure(runtime, mode="tools")
     assert not runtime.paused and sid not in agent_tools._AGENT_SESSIONS
     assert runtime._key is None
@@ -337,3 +339,43 @@ def test_asset_token_is_injected_into_html_only_and_no_caching():
     assert b"fixture-view-token" not in handler.wfile.getvalue()
     rt.serve_asset(handler, "/spatial/../spatial_runtime.py", "fixture-view-token")
     handler.send_error.assert_called_once_with(404)
+
+
+@pytest.mark.parametrize("provider", [False, True])
+@pytest.mark.parametrize("op", ["delete", "start", "configure", "expire", "reset"])
+def test_retired_questions_drop_context_and_invalidate_choices(runtime, monkeypatch, provider, op):
+    clock = [0]
+    monkeypatch.setattr(rt, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(spatial_api, "check_model", Mock(return_value=True))
+    monkeypatch.setattr(spatial_api, "chat", Mock(side_effect=[ask()]))
+    if provider:
+        configure(runtime, **API)
+    local = runtime.assistant
+    pause = turn(runtime, "first", "Bonjour" if provider else "Contrôle")
+    sid = next(iter(runtime.paused))
+    assert sid in (agent_tools._AGENT_SESSIONS if provider else local.pending)
+    assert sid not in json.dumps(action(runtime, "draft", draft="Travail en cours"))
+    current = runtime.state()["version"]
+    if op == "delete":
+        action(runtime, "delete")
+    elif op == "start":
+        turn(runtime, "second", "Liste les couches")
+    elif op == "configure":
+        configure(runtime, **({"mode": "tools"} if provider else API))
+    elif op == "reset":
+        runtime.reset()
+    else:
+        clock[0] += 301
+    state = runtime.state(since=current)
+    assert state["version"] > current and sid not in json.dumps(state)
+    assert not runtime.paused and not agent_tools._AGENT_SESSIONS and not local.pending
+    if op in ("configure", "expire"):
+        result = state["conversations"][0]["turns"][0]["result"]
+        assert result["reason"] == "clarification_expired" and "options" not in result
+        check_error(409, action, runtime, "respond", selected_option=pause["options"][0], request_id="later")
+
+
+def test_malformed_provider_pause_never_leaves_pending_turn(runtime, monkeypatch):
+    monkeypatch.setattr(runtime, "_execute", Mock(return_value={"paused": True, "engine": "api"}))
+    assert turn(runtime, "one", "Bonjour")["status"] == "review"
+    assert not runtime.paused

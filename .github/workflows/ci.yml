@@ -110,8 +110,41 @@ jobs:
             XDG_CONFIG_HOME="$RUNNER_TEMP/gsie-qt" \
             PYTHONPATH="$GITHUB_WORKSPACE:/usr/share/qgis/python/plugins" \
             GSIE_BROWSER_PYTHON="$RUNNER_TEMP/playwright/bin/python" \
+            GSIE_TEST_CAPTURES="$RUNNER_TEMP/gsie-captures" \
             GSIE_CHROMIUM="$(command -v google-chrome)" \
             /usr/bin/python3 scripts/smoke_spatial_clients.py
+
+      - name: Conserver les captures du projet synthétique
+        uses: actions/upload-artifact@v4
+        with:
+          name: GSIE-Spatial-captures
+          path: ${{ runner.temp }}/gsie-captures/*.png
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Tester en option une inférence Ollama locale dans les deux vues
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[test-ollama]')
+        timeout-minutes: 10
+        env:
+          GSIE_TEST_OLLAMA: qwen2.5:0.5b
+        run: |
+          set -euo pipefail
+          docker run -d --name gsie-local-model -p 127.0.0.1:11434:11434 \
+            -e OLLAMA_NO_CLOUD=1 -e OLLAMA_CONTEXT_LENGTH=4096 ollama/ollama
+          trap 'docker rm -f gsie-local-model >/dev/null' EXIT
+          curl --retry 12 --retry-connrefused --retry-delay 2 -fsS http://127.0.0.1:11434/api/version
+          docker exec gsie-local-model ollama pull "$GSIE_TEST_OLLAMA" > "$RUNNER_TEMP/ollama-pull.log" 2>&1 || {
+            tail -c 900 "$RUNNER_TEMP/ollama-pull.log"
+            exit 1
+          }
+          docker exec gsie-local-model ollama list
+          export QT_QPA_PLATFORM=offscreen
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/gsie-qt"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/gsie-qt"
+          export PYTHONPATH="$GITHUB_WORKSPACE:/usr/share/qgis/python/plugins"
+          export GSIE_BROWSER_PYTHON="$RUNNER_TEMP/playwright/bin/python"
+          export GSIE_CHROMIUM="$(command -v google-chrome)"
+          /usr/bin/python3 scripts/smoke_spatial_clients.py
 
   mcp-evals:
     name: MCP stdio and offline evaluation (blocking)

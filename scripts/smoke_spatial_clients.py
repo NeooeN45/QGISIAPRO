@@ -20,6 +20,8 @@ import time
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
+LIVE_MODEL = os.environ.get("GSIE_TEST_OLLAMA", "")
+QUESTION = "En une phrase très courte, explique ce qu’est une projection cartographique. Réponds sans utiliser d’outil."
 CATALOG = "Liste les couches"
 COMPARE = "Compare Parcelles 2025 et Parcelles 2026"
 AUDIT = "Contrôle Parcelles 2026"
@@ -32,6 +34,13 @@ def browser_client(port):
 
     origin = f"http://127.0.0.1:{port}"
     issues = []
+    captures = os.environ.get("GSIE_TEST_CAPTURES")
+
+    def capture(page, name):
+        if captures:
+            Path(captures).mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(Path(captures) / (name + ".png")), animations="disabled")
+
 
     def restrict(route):
         parts = urlsplit(route.request.url)
@@ -59,6 +68,18 @@ def browser_client(port):
         send = page.locator("#send")
         transcript = page.locator("#conversation")
         expect(page.locator("#where")).to_contain_text("Synchronisé")
+        expect(page.locator("#context-name")).to_have_text("2 couches")
+        capture(page, "aurore")
+        page.locator('button[data-ask="compare"]').click()
+        expect(page.locator("#source option:checked")).to_have_text("Parcelles 2025")
+        expect(page.locator("#target option:checked")).to_have_text("Parcelles 2026")
+        capture(page, "comparaison")
+        page.keyboard.press("Escape")
+        page.locator('button[data-act="settings"]').click()
+        page.locator('button[data-mode="api"]').click()
+        expect(page.locator("#provider option")).to_have_count(4)
+        expect(page.locator("#consent")).not_to_be_checked()
+        page.keyboard.press("Escape")
         # Switch immediately: force transmission of an uncommitted draft.
         prompt.fill(CATALOG)
         page.locator('button[data-view="atlas"]').click()
@@ -79,6 +100,7 @@ def browser_client(port):
         prompt.fill(REPORT)
         send.click()
         expect(transcript).to_contain_text("Nouvelle version.")
+        capture(page, "bilan")
         with page.expect_download() as downloaded:
             page.locator("button[data-report]").click()
         report = downloaded.value
@@ -90,6 +112,26 @@ def browser_client(port):
         expect(transcript).to_contain_text(CATALOG)
         expect(transcript).to_contain_text("Nouvelle version.")
         expect(transcript).to_contain_text(AUDIT)
+        if captures:
+            compact = context.new_page()
+            compact.set_viewport_size({"width": 440, "height": 780})
+            compact.goto(origin + "/spatial/index.html?view=atlas")
+            expect(compact.locator("#conversation")).to_contain_text(AUDIT)
+            capture(compact, "atlas-web")
+            compact.close()
+        # Optional opt-in pass on a machine with a real, local model installed.
+        if LIVE_MODEL:
+            page.locator('button[data-act="settings"]').click()
+            page.locator('button[data-mode="ollama"]').click()
+            page.locator("#llm").select_option(LIVE_MODEL)
+            page.locator('button[data-act="model"]').click()
+            expect(page.locator("#model-name")).to_have_text(LIVE_MODEL)
+            prompt.fill(QUESTION)
+            send.click()
+            expect(transcript).to_contain_text(QUESTION)
+            expect(transcript.locator(".turn.bot").last.locator(".foot")).to_contain_text(
+                LIVE_MODEL, timeout=160000)
+            expect(transcript.locator(".turn.bot").last.locator(".copytext")).not_to_be_empty()
         assert not issues, issues
         print("GSIE:chromium=" + browser.version, flush=True)
         context.close()
@@ -157,7 +199,7 @@ def main():
         signals.put("exit")
 
     def wait(fn, phase):
-        deadline = time.monotonic() + 22
+        deadline = time.monotonic() + (185 if LIVE_MODEL else 30)
         while not fn():
             app.processEvents()
             if time.monotonic() > deadline or (child.poll() is not None and child.returncode):
@@ -191,6 +233,8 @@ def main():
         QTest.keyClick(panel.editor, Qt.Key.Key_Return)
         assert signal() == "choose"
         wait(lambda: panel.options.findText("ref") >= 0 and panel.choice.isEnabled(), "Choice in Atlas")
+        question = controller.asset_server.spatial.state()["conversations"][0]["turns"][-1]["result"]
+        assert question["paused"] and "ref" in question["options"] and "session_id" not in question
         panel.options.setCurrentIndex(panel.options.findText("ref"))
         panel.choice.click()
         assert signal() == "back"
@@ -205,12 +249,26 @@ def main():
         wait(lambda: child.poll() is not None, "Closing browser")
         assert child.returncode == 0, diagnostics[-18:]
         wait(lambda: "Nouvelle version." in panel.log.toPlainText(), "Final result in Atlas")
+        if os.environ.get("GSIE_TEST_CAPTURES"):
+            dest = Path(os.environ["GSIE_TEST_CAPTURES"]) / "atlas-qt.png"
+            assert controller.dock.grab().save(str(dest))
         state = controller.asset_server.spatial.state()
         assert panel.active == state["active"] == conversation and len(state["conversations"]) == 1
         turns = state["conversations"][0]["turns"]
+        if LIVE_MODEL:
+            assert len(turns) == 6 and turns[-1]["query"] == QUESTION
+            live = turns[-1]["result"]
+            assert live["engine"] == "ollama" and live["model"] == LIVE_MODEL
+            assert live["status"] == "completed" and live["reason"] == "model_final", live
+            assert live["iterations"] > 0 and live["content"].strip()
+            wait(lambda: live["content"].strip()[:28] in panel.log.toPlainText(), "Answer in Atlas")
+            print(json.dumps({"local_model": LIVE_MODEL, "iterations": live["iterations"],
+                              "tool_calls": live["tool_calls"], "text_length": len(live["content"]),
+                              "answer_seen_in_chrome_and_qgis": True}))
+            turns = turns[:-1]
         assert [x["query"] for x in turns] == [CATALOG, COMPARE, "ref", AUDIT, REPORT]
         assert all(t["result"]["model_calls"] == 0 for t in turns)
-        assert turns[1]["result"]["paused"]
+        assert all("session_id" not in t["result"] for t in turns)
         assert turns[2]["result"]["evidence"]["counts"] == {
             "added": 1, "removed": 1, "geometry_only": 1, "properties_only": 1,
             "geometry_and_properties": 0, "before": 3, "after": 3, "unchanged": 0,

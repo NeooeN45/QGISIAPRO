@@ -5,6 +5,7 @@ import re
 import threading
 import weakref
 from pathlib import Path
+from time import monotonic
 from urllib.parse import parse_qs, urlparse
 
 from . import bridge_http
@@ -67,7 +68,7 @@ class SpatialRuntime:
         self.store = SpatialSessions()
         self.lock = threading.RLock()
         self.running = set()
-        self.paused = set()
+        self.paused = {}
         self.epoch = 0
         self.model = _TOOLS.copy()
         self._key = None
@@ -83,27 +84,51 @@ class SpatialRuntime:
             return self.server.executor.run(on_main)
         return LocalAssistant(call)
 
-    def _clear_pauses(self):
-        if self.paused:
+    @staticmethod
+    def _discard(sid, assistant):
+        if not isinstance(sid, str) or not sid:
+            return
+        if sid.startswith("local-"):
+            with assistant.lock:
+                assistant.pending.pop(sid, None)
+        else:
             from .agent_tools import discard_tool_session
-            for sid in self.paused:
-                discard_tool_session(sid)
-            self.paused.clear()
+            discard_tool_session(sid)
+
+    def _clear_pauses(self, cid=None, *, expired_only=False):
+        now = monotonic()
+        removed = {sid for sid, (chat, deadline) in self.paused.items()
+                   if (cid is None or chat == cid) and (not expired_only or deadline <= now)}
+        for sid in removed:
+            del self.paused[sid]
+            self._discard(sid, self.assistant)
+        if removed:
+            self.store.expire_pauses(removed)
+
+    def _public(self, snapshot):
+        # Snapshots are detached copies. Neither surface needs a resume token.
+        for chat in snapshot.get("conversations", ()):
+            for turn in chat["turns"]:
+                result = turn["result"]
+                if result:
+                    result.pop("session_id", None)
+        return dict(snapshot, model=self.model.copy(), epoch=self.epoch)
 
     def reset(self):
         # Runs on the Qt thread. Never wait here for a model or another Qt event.
         with self.lock:
             self.epoch += 1
             self.store.clear()
-            self.assistant = self._local(self.epoch)
             self._clear_pauses()
+            self.assistant = self._local(self.epoch)
             self._key = None
             self._skip.clear()
             self.model = _TOOLS.copy()
 
     def state(self, since=None):
         with self.lock:
-            return dict(self.store.snapshot(since), model=self.model.copy(), epoch=self.epoch)
+            self._clear_pauses(expired_only=True)
+            return self._public(self.store.snapshot(since))
 
     def configure(self, body):
         from . import spatial_api, spatial_ollama
@@ -189,34 +214,40 @@ class SpatialRuntime:
             result["content"] = "Réponse indisponible. Vérifiez le modèle, son accès et les limites du fournisseur."
         return result
 
-    def _run(self, cid, rid, epoch, *args):
+    def _run(self, cid, rid, epoch, assistant, model, history, query, sid):
         try:
-            result = self._execute(*args)
+            result = self._execute(assistant, epoch, model, history, query, sid)
         except Exception:
             result = _problem("Action interrompue. Vérifiez le projet et la connexion avant de recommencer.")
         with self.lock:
             self.running.discard(rid)
-            if isinstance(result, dict) and result.get("paused") and result.get("engine") in ("ollama", "api"):
-                sid = result["session_id"]
-                if epoch != self.epoch:
-                    from .agent_tools import discard_tool_session
-                    discard_tool_session(sid)
-                else:
-                    self.paused.add(sid)
+            self._discard(sid, assistant)
             if epoch == self.epoch:
                 try:
-                    self.store.finish(cid, rid, result)
+                    state = self.store.finish(cid, rid, result)
                 except SessionError:
                     pass  # The conversation has expired.
+                else:
+                    turns = next(c["turns"] for c in state["conversations"] if c["id"] == cid)
+                    saved = turns[-1]["result"]
+                    if saved.get("paused"):
+                        # Both local and model continuations have a five-minute TTL.
+                        self.paused[saved["session_id"]] = (cid, monotonic() + 300)
+                        return
+            # A stale or malformed pause must not retain an orphan continuation.
+            if isinstance(result, dict):
+                self._discard(result.get("session_id"), assistant)
 
     def session(self, body):
         with self.lock:
+            self._clear_pauses(expired_only=True)
             action = body.get("action")
             if action not in ("start", "respond"):
                 updated = self.store.apply(body)
                 if action == "delete":
                     self._skip.pop(body["id"], None)
-                return 200, dict(updated, model=self.model.copy(), epoch=self.epoch)
+                    self._clear_pauses(body["id"])
+                return 200, self._public(updated)
             if self.running:
                 raise SessionError(409, "Une opération est déjà en cours. Attendez son résultat.")
             snapshot = self.store.apply(body)
@@ -224,18 +255,21 @@ class SpatialRuntime:
             turns = next(c["turns"] for c in snapshot["conversations"] if c["id"] == cid)
             sid = turns[-2]["result"]["session_id"] if action == "respond" else None
             if sid:
-                self.paused.discard(sid)
+                self.paused.pop(sid, None)
+            else:
+                self._clear_pauses(cid)
             history = self.store.history(cid, since=self._skip.get(cid, 0))
             self.running.add(rid)
             try:
                 threading.Thread(target=self._run, daemon=True, name="GSIE-Turn",
-                    args=(cid, rid, self.epoch, self.assistant, self.epoch, self.model,
+                    args=(cid, rid, self.epoch, self.assistant, self.model,
                           history, turns[-1]["query"], sid)).start()
             except RuntimeError:
                 self.running.discard(rid)
+                self._discard(sid, self.assistant)
                 self.store.finish(cid, rid, _problem("Le traitement n’a pas pu démarrer."))
                 return 200, self.state()
-            return 202, dict(snapshot, model=self.model.copy(), epoch=self.epoch)
+            return 202, self._public(snapshot)
 
     def dispatch(self, method, url, body):
         parsed = urlparse(url)
@@ -260,7 +294,7 @@ class SpatialRuntime:
                 return 200, self.configure(body)
             if path == "/api/spatial/switch":
                 view = body.get("view")
-                if view not in ("aurore", "atlas") or set(body) != {"view"}:
+                if view not in ("aurore", "atlas", "settings") or set(body) != {"view"}:
                     raise SessionError(400, "Vue non reconnue.")
                 callback = getattr(self.server, "spatial_switch", None)
                 if callback is None:

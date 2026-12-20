@@ -212,7 +212,7 @@ class SpatialNativePanel(QWidget):
         layout.addWidget(self.editor)
         self.model = QPushButton("Modèle dans Aurore", self)
         self.model.setToolTip("Ouvrir le navigateur pour choisir le modèle")
-        self.model.clicked.connect(self.open_browser)
+        self.model.clicked.connect(lambda: self._action("switch", view="settings"))
         self.send_button = QPushButton("Envoyer", self)
         self.send_button.setObjectName("send")
         self.send_button.clicked.connect(self.send)
@@ -430,7 +430,7 @@ class SpatialNativePanel(QWidget):
             self._controls()
             return
         if action == "switch":
-            self._request("switch", {"view": "aurore"})
+            self._request("switch", {"view": args.get("view", "aurore")})
         else:
             self._request("session", {"action": action, "version": self.version,
                                       "id": args.pop("id", self.active or uuid4().hex), **args})
