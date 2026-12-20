@@ -76,8 +76,23 @@ Initial baseline on the development container (Python 3.12.16 and NumPy 2.3.5,
 The local Python suite passed eight tests, and the sample output from the two
 available backends matched. The initial result is an illustrative smoke
 measurement of synthetic arrays only; hardware variance and process overhead
-preclude external performance claims. Rust tests and three-way performance
-remain to be established on a Rust-capable runner.
+preclude external performance claims. A separate Rust-capable GitHub Actions runner completed the 6 Rust tests and
+release build on Rust 1.100.1, and cross-language parity for 250,000 and
+1,000,000 cells. Its initial smoke measurement (7 runs, 250,000 cells, Python
+3.14.4, Linux x86_64) was:
+
+| Backend | p50 | p95 |
+|---|---:|---:|
+| Python standard library | 92.858 ms | 93.131 ms |
+| Rust CLI | 7.897 ms | 7.993 ms |
+
+This is a roughly 11.8x difference **against Python loops on this synthetic
+workload**. NumPy was not available on that runner and its local results above
+are not comparable across different hardware. A separate optional CI job now
+installs the pinned NumPy baseline and runs a same-runner three-way comparison
+with 20 repetitions per payload size. It does not gate the offline core tests.
+The [first Rust CI run](https://github.com/NeooeN45/QGISIAPRO/actions/runs/50614943634)
+contains the test and timing logs.
 
 ### Go/no-go before integration
 

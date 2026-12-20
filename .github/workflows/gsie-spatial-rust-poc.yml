@@ -36,3 +36,32 @@ jobs:
           python3 benchmark.py --rust-binary target/release/gsie-spatial-rust-poc --cells 1000000 --parity-only
       - name: Smoke benchmark (not a performance gate)
         run: python3 benchmark.py --rust-binary target/release/gsie-spatial-rust-poc --cells 250000 --repeat 7
+
+  optimized-comparison:
+    # Separate from the offline core gate: this experiment uses a pinned
+    # NumPy wheel from the public package index, not external APIs or secrets.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: prototypes/gsie-spatial-rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install optimized baseline
+        run: python -m pip install --only-binary=:all: numpy==2.3.5
+      - name: Record versions and build release
+        run: |
+          rustc --version
+          cargo --version
+          python --version
+          python -c "import numpy; print('NumPy', numpy.__version__)"
+          cargo build --release --locked --offline
+      - name: Three-way parity and same-runner benchmark
+        run: |
+          python -m unittest -v
+          python benchmark.py --rust-binary target/release/gsie-spatial-rust-poc --cells 250000 --repeat 20
+          python benchmark.py --rust-binary target/release/gsie-spatial-rust-poc --cells 1000000 --repeat 20
