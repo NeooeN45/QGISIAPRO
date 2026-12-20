@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, develop]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -14,6 +17,7 @@ jobs:
   frontend:
     name: Frontend (TS + Vitest)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,17 +36,16 @@ jobs:
   backend:
     name: Backend (ruff + pytest)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
-      - name: Install tooling + deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install ruff pytest
-          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
+          cache-dependency-path: requirements-ci.txt
+      - name: Install offline CI tooling
+        run: python -m pip install -r requirements-ci.txt
       - name: Lint (ruff) — informatif
         run: ruff check QGISIA2 tests scripts
         continue-on-error: true
@@ -53,7 +56,7 @@ jobs:
         # contrat d'accès du bridge, validation statique, bac à sable
         # hors-processus, API de commandes autorisées.
         run: |
-          pytest -q \
+          python -m pytest -q \
             tests/test_bridge_http.py \
             tests/test_script_validation.py \
             tests/test_script_sandbox.py \
@@ -62,16 +65,49 @@ jobs:
             tests/test_security_layer.py \
             tests/test_gateway_budget.py \
             tests/test_rag_embeddings.py
-      - name: Broader unit tests — informatif
-        # Beaucoup de tests dépendent (parfois transitivement) de l'environnement
-        # QGIS ou d'appels live ; exécutés en non-bloquant tant qu'un harnais QGIS
-        # headless n'est pas en place.
-        run: pytest tests -q --continue-on-collection-errors
-        continue-on-error: true
+      - name: Qualified offline spatial tests (blocking)
+        # Explicit allowlist: no implicit execution of live or desktop tests.
+        run: python scripts/run_offline_tests.py
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+      - name: Release metadata consistency
+        # The identity migration also aligned npm manifest and lock versions.
+        run: python scripts/check_release_versions.py --strict-npm
+
+  mcp-evals:
+    name: MCP stdio and offline evaluation (blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-mcp-ci.txt
+      - name: Install isolated MCP test dependencies
+        run: python -m pip install -r requirements-mcp-ci.txt
+      - name: Require actual MCP SDK
+        run: python -c "import mcp; from importlib.metadata import version; print(version('mcp'))"
+      - name: MCP bridge compatibility, stdio and evaluation unit tests
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: |
+          python -m pytest -p pytest_asyncio.plugin -q \
+            tests/test_mcp_server.py \
+            tests/test_mcp_headless.py \
+            tests/test_gsie_spatial_eval.py
+      - name: Score known answers to check the scorer (not a product quality metric)
+        run: python evals/gsie_spatial/run.py run --mode oracle-smoke --fail-under 1
+      - name: Deterministic intent parser regression floor (not an LLM score)
+        # Existing baseline: 12/18 exact matches, 66.67%. New regressions fail;
+        # a passing floor does not imply the baseline is acceptable for release.
+        run: python evals/gsie_spatial/run.py run --mode intent-baseline --fail-under 0.66
 
   artifact:
     name: Artefact (build reproductible + tests sur le ZIP)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,13 +117,12 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - name: Install tooling
-        run: |
-          python -m pip install --upgrade pip
-          pip install pytest
+          cache-dependency-path: requirements-ci.txt
+      - name: Install offline CI tooling
+        run: python -m pip install -r requirements-ci.txt
 
       - name: Tests du constructeur d'artefact
-        run: pytest tests/test_release_build.py -q
+        run: python -m pytest tests/test_release_build.py -q
 
       - name: Construction reproductible (deux builds, meme SHA-256)
         run: python scripts/build_release.py --check-reproducible
@@ -113,7 +148,7 @@ jobs:
         run: |
           cp -r tests artifact-check/tests
           cd artifact-check
-          pytest -q \
+          python -m pytest -q \
             tests/test_bridge_http.py \
             tests/test_script_validation.py \
             tests/test_script_sandbox.py \
@@ -131,3 +166,5 @@ jobs:
             dist/QGISIA2.zip
             dist/QGISIA2.zip.sha256
           if-no-files-found: error
+          retention-days: 14
+

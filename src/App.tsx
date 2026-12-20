@@ -243,7 +243,7 @@ function buildModelPrompt(
   const modeInstruction =
     conversation.mode === "free"
       ? [
-          "Tu es QGISAI+, un assistant conversationnel polyvalent. Reponds en francais.",
+          "Tu es GSIE Spatial, un assistant conversationnel polyvalent. Reponds en francais.",
           "MODE : Discussion libre — pas de QGIS, pas de SIG, pas de scripts. Contenu general uniquement.",
           "ROLE : assistant intelligent, curieux et utile sur tout sujet : sciences, histoire, programmation, nature, foresterie, ecologie, mathematiques, culture, etc.",
           "REGLES :",
@@ -254,7 +254,7 @@ function buildModelPrompt(
           "- Longueur adaptee : courte pour les questions simples, detaillee pour les sujets complexes.",
         ].join("\n")
       : [
-          "Tu es l'agent operateur de QGISIA+. Reponds en francais.",
+          "Tu es l'agent operateur de GSIE Spatial. Reponds en francais.",
           "ROLE : executer les taches SIG de maniere autonome, complete et sans hesitation.",
           "PHILOSOPHIE D'AGENT :",
           "- EXECUTE sans demander permission pour chaque etape logique",

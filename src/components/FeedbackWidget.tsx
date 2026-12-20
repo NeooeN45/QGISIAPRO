@@ -154,7 +154,7 @@ export default function FeedbackWidget({ actionId, onDismiss }: FeedbackWidgetPr
           </div>
           <div>
             <h4 className="text-sm font-medium text-white">Cette réponse vous a-t-elle aidé ?</h4>
-            <p className="text-xs text-white/50">Votre retour améliore QGISAI+</p>
+            <p className="text-xs text-white/50">Votre retour améliore GSIE Spatial</p>
           </div>
         </div>
         <motion.button
