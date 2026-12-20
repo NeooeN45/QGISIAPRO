@@ -5,12 +5,21 @@ The default pull-request workflow has three independent jobs: frontend
 qualified spatial tests), and the source-based ZIP artifact checks. Lint is
 still advisory pending cleanup of legacy findings.
 
+## Dependencies: offline gate vs full runtime
+
+CI installs only `requirements-ci.txt` (pytest and Ruff). The full runtime
+pins in `requirements.txt` and `requirements-dev.txt` are left untouched:
+provider SDKs are unnecessary for the qualified offline suites, and their
+availability must not prevent routine security, spatial, or ZIP tests from
+running. Before a live provider/desktop integration, install the full runtime
+in its own environment and verify provider compatibility independently.
+
 ## Reproduce the spatial CI gate
 
 From the repository root, using a Python version supported by the project:
 
 ```bash
-python -m pip install pytest==8.3.3
+python -m pip install -r requirements-ci.txt
 python scripts/run_offline_tests.py
 python scripts/check_release_versions.py
 ```

@@ -1,0 +1,4 @@
+# Deterministic CI tooling only; no provider SDKs or API credentials needed.
+# Runtime dependencies remain in requirements.txt; see requirements-dev.txt.
+ruff==0.6.9
+pytest==8.3.3

@@ -43,11 +43,9 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - name: Install tooling + deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install ruff pytest
-          if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt; fi
+          cache-dependency-path: requirements-ci.txt
+      - name: Install offline CI tooling
+        run: python -m pip install -r requirements-ci.txt
       - name: Lint (ruff) — informatif
         run: ruff check QGISIA2 tests scripts
         continue-on-error: true
@@ -58,7 +56,7 @@ jobs:
         # contrat d'accès du bridge, validation statique, bac à sable
         # hors-processus, API de commandes autorisées.
         run: |
-          pytest -q \
+          python -m pytest -q \
             tests/test_bridge_http.py \
             tests/test_script_validation.py \
             tests/test_script_sandbox.py \
@@ -89,13 +87,12 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - name: Install tooling
-        run: |
-          python -m pip install --upgrade pip
-          pip install pytest
+          cache-dependency-path: requirements-ci.txt
+      - name: Install offline CI tooling
+        run: python -m pip install -r requirements-ci.txt
 
       - name: Tests du constructeur d'artefact
-        run: pytest tests/test_release_build.py -q
+        run: python -m pytest tests/test_release_build.py -q
 
       - name: Construction reproductible (deux builds, meme SHA-256)
         run: python scripts/build_release.py --check-reproducible
@@ -121,7 +118,7 @@ jobs:
         run: |
           cp -r tests artifact-check/tests
           cd artifact-check
-          pytest -q \
+          python -m pytest -q \
             tests/test_bridge_http.py \
             tests/test_script_validation.py \
             tests/test_script_sandbox.py \
