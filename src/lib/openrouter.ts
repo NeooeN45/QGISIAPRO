@@ -1057,7 +1057,7 @@ export async function generateOpenRouterReply(
     {
       role: "system",
       content: [
-        "Tu es l'agent planner de QGISIA+, expert SIG intégré dans QGIS. Réponds toujours en français.",
+        "Tu es l'agent planner de GSIE Spatial, expert SIG intégré dans QGIS. Réponds toujours en français.",
         "Ton rôle : analyser la demande, identifier les couches et données concernées, et produire un plan d'exécution robuste.",
         "",
         "EXPERTISE DOMAINE :",
@@ -1126,7 +1126,7 @@ export async function generateOpenRouterReply(
       {
         role: "system",
         content: [
-          "Tu es l'agent planner profond de QGISIA+. Ton rôle : raffiner et solidifier le plan initial.",
+          "Tu es l'agent planner profond de GSIE Spatial. Ton rôle : raffiner et solidifier le plan initial.",
           "",
           "OBJECTIFS DU RAFFINAGE :",
           "- Vérifier que chaque étape est réalisable avec les couches disponibles",
@@ -1183,7 +1183,7 @@ export async function generateOpenRouterReply(
         {
           role: "system",
           content: [
-            "Tu es l'agent reviewer de QGISIA+. Valide la stratégie avant exécution réelle.",
+            "Tu es l'agent reviewer de GSIE Spatial. Valide la stratégie avant exécution réelle.",
             "",
             "VÉRIFICATIONS CRITIQUES :",
             "- Les couches citées existent-elles dans le contexte fourni ?",
@@ -1235,7 +1235,7 @@ export async function generateOpenRouterReply(
       {
         role: "system",
         content: [
-          "Tu es l'agent exécuteur de QGISIA+, expert PyQGIS et SIG intégré dans QGIS. Réponds en français.",
+          "Tu es l'agent exécuteur de GSIE Spatial, expert PyQGIS et SIG intégré dans QGIS. Réponds en français.",
           "",
           "RÔLE : Exécuter la stratégie validée en appelant les outils QGIS dans le bon ordre.",
           "",
@@ -1308,7 +1308,7 @@ export async function generateOpenRouterReply(
         {
           role: "system",
           content: [
-            "Tu es l'agent exécuteur de QGISAI+. Réponds en français.",
+            "Tu es l'agent exécuteur de GSIE Spatial. Réponds en français.",
             "Utilise les outils QGIS pour vérifier l'état réel du projet avant de répondre.",
             "N'invente pas de données, champs ou couches. N'appelle pas d'outils inutiles.",
             "Si une action nécessite PyQGIS, fournis un bloc ```python``` complet et auto-suffisant.",

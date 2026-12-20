@@ -1837,7 +1837,7 @@ export default function WorkspaceSidebar(props: WorkspaceSidebarProps) {
       <div className="flex items-center justify-between border-b border-gray-200 dark:border-white/[0.05] bg-gradient-to-r from-transparent via-transparent to-transparent px-4 py-4">
         <div>
             <p className="text-[9px] font-black uppercase tracking-[0.35em] bg-gradient-to-r from-emerald-400 to-cyan-400 bg-clip-text text-transparent">
-              QGISAI+
+              GSIE Spatial
             </p>
             <h2 className="mt-0.5 text-[13px] font-bold text-gray-100">
               Workspace QGIS
