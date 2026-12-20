@@ -14,7 +14,7 @@ python evals/gsie_spatial/run.py run --mode oracle-smoke --fail-under 1
 python tests/test_gsie_spatial_eval.py
 ```
 
-- **intent-baseline** executes the real deterministic `QGISIA2.voice_intents.parse_intent` on 18 prompts; no model or QGIS initialization. This is a limited baseline for intent recognition only. Expected coverage gaps are not a CI gate yet.
+- **intent-baseline** executes the real deterministic `QGISIA2.voice_intents.parse_intent` on 18 prompts; no model or QGIS initialization. This is a limited baseline for intent recognition only. The integration CI uses a non-regression floor of 0.66 (at least 12/18 matches); this does not certify the currently known gaps or product readiness.
 - **oracle-smoke** replays gold answers to test the scorer. Its 100% is expected by construction and is **never** a product-quality metric.
 - **predictions** grades externally generated structured answers without invoking an API. It records the input SHA-256, self-reported candidate label and predictions SHA-256. Missing/invalid answers fail; no-call decisions require the correct decision and no calls.
 
@@ -78,3 +78,4 @@ A GitHub release/demo should point to the exact reproducible commands, verified 
 ## Résumé français
 
 38 cas synthétiques bilingues, sans API payante et sans QGIS. Le parseur réel obtient une mesure limitée d'intentions; le test oracle contrôle uniquement le correcteur. Les prédictions d'un modèle sont importées, jamais exécutées. Le planificateur de coût vérifie un plafond estimatif à partir des prix fournis, mais ne déclenche aucun achat. L'étape suivante est de construire un adaptateur live explicitement autorisé et un corpus indépendant avec références géométriques/raster et mesure d'usage réelle.
+

@@ -1,0 +1,5 @@
+# Isolated stdio protocol / regression test environment. No provider SDKs.
+# Do not merge these dependencies into the QGIS plugin runtime.
+pytest==8.3.3
+pytest-asyncio==0.24.0
+mcp==1.29.0

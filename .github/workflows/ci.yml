@@ -71,8 +71,38 @@ jobs:
         env:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
       - name: Release metadata consistency
-        # npm release drift is advisory until the branding/version migration.
-        run: python scripts/check_release_versions.py
+        # The identity migration also aligned npm manifest and lock versions.
+        run: python scripts/check_release_versions.py --strict-npm
+
+  mcp-evals:
+    name: MCP stdio and offline evaluation (blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-mcp-ci.txt
+      - name: Install isolated MCP test dependencies
+        run: python -m pip install -r requirements-mcp-ci.txt
+      - name: Require actual MCP SDK
+        run: python -c "import mcp; from importlib.metadata import version; print(version('mcp'))"
+      - name: MCP bridge compatibility, stdio and evaluation unit tests
+        env:
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: |
+          python -m pytest -p pytest_asyncio.plugin -q \
+            tests/test_mcp_server.py \
+            tests/test_mcp_headless.py \
+            tests/test_gsie_spatial_eval.py
+      - name: Score known answers to check the scorer (not a product quality metric)
+        run: python evals/gsie_spatial/run.py run --mode oracle-smoke --fail-under 1
+      - name: Deterministic intent parser regression floor (not an LLM score)
+        # Existing baseline: 12/18 exact matches, 66.67%. New regressions fail;
+        # a passing floor does not imply the baseline is acceptable for release.
+        run: python evals/gsie_spatial/run.py run --mode intent-baseline --fail-under 0.66
 
   artifact:
     name: Artefact (build reproductible + tests sur le ZIP)
@@ -137,3 +167,4 @@ jobs:
             dist/QGISIA2.zip.sha256
           if-no-files-found: error
           retention-days: 14
+

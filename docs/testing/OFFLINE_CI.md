@@ -1,8 +1,9 @@
 # Offline CI and release checks
 
-The default pull-request workflow has three independent jobs: frontend
+The default pull-request workflow has four independent jobs: frontend
 (typecheck / Vitest / build), backend (syntax, existing security tests and
-qualified spatial tests), and the source-based ZIP artifact checks. Lint is
+qualified spatial tests), MCP/evals (mocked legacy bridge tests, actual local
+stdio protocol, offline evaluation), and source-based ZIP artifact checks. Lint is
 still advisory pending cleanup of legacy findings.
 
 ## Dependencies: offline gate vs full runtime
@@ -21,7 +22,7 @@ From the repository root, using a Python version supported by the project:
 ```bash
 python -m pip install -r requirements-ci.txt
 python scripts/run_offline_tests.py
-python scripts/check_release_versions.py
+python scripts/check_release_versions.py --strict-npm
 ```
 
 The runner uses an explicit allowlist of locally qualified test modules for
@@ -31,10 +32,9 @@ Add further tests only after checking determinism and dependencies.
 
 The release checker validates the canonical `VERSION`, QGIS metadata and
 npm manifest/lock consistency. Two-component plugin versions and equivalent
-three-component npm versions are normalized. During the migration, the
-canonical-to-npm mismatch is an explicit warning; the manifest-to-lock and
-canonical-to-plugin mismatches are errors. Once both branding and npm manifests
-are synchronized, use the following hard gate:
+three-component npm versions are normalized. The checker supports advisory
+mode for older workstreams, but the integration branch has synchronized its
+versions and uses the following hard gate:
 
 ```bash
 python scripts/check_release_versions.py --strict-npm
@@ -42,6 +42,26 @@ python scripts/check_release_versions.py --strict-npm
 
 This gate accepts stable release versions (x.y or x.y.z); prerelease conventions
 are not defined by this check.
+
+## MCP and evaluation gate (isolated environment)
+
+The MCP/evals job uses Python 3.12 and `requirements-mcp-ci.txt` in a separate
+environment to avoid changing the desktop plugin's dependencies. It requires
+the MCP SDK, runs legacy bridge tests using mocks, and validates actual local
+stdio listing, calls and rejection of unsupported headless operations.
+
+```bash
+python -m pip install -r requirements-mcp-ci.txt
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -p pytest_asyncio.plugin -q \
+  tests/test_mcp_server.py tests/test_mcp_headless.py tests/test_gsie_spatial_eval.py
+python evals/gsie_spatial/run.py run --mode oracle-smoke --fail-under 1
+python evals/gsie_spatial/run.py run --mode intent-baseline --fail-under 0.66
+```
+
+The 100% oracle score verifies the scorer only; the intent floor is a
+non-regression check against 12/18 known parser matches, not a validated
+AI or GIS quality claim. No API credentials, QGIS process, remote endpoint or
+paid provider is needed for these gates.
 
 ## Integration tests deliberately excluded from the default CI gate
 
@@ -61,3 +81,4 @@ compatibility.
 CI retains the existing reproducible ZIP build, checks source provenance,
 tests the extracted archive and publishes the checksum. The artifact's
 build checks do not substitute for actual QGIS installation or execution.
+
