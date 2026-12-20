@@ -11,6 +11,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 OFFLINE_SPATIAL_TESTS = (
+    "tests/test_spatial_sessions.py",
+    "tests/test_spatial_tools.py",
+    "tests/test_spatial_ollama.py",
+    "tests/test_spatial_api.py",
+    "tests/test_spatial_runtime.py",
     "tests/test_agent_tools.py",
     "tests/test_agent_stream_events.py",
     "tests/test_ask_user.py",

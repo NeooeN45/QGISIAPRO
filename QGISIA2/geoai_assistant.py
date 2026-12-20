@@ -1,5 +1,4 @@
 # -*- coding: utf-8 -*-
-from .ui import LaunchButton, QGISAILaunchDock
 import ast
 import functools
 import http.server
@@ -105,19 +104,12 @@ except ImportError:
 import processing
 import qgis.PyQt
 from qgis.PyQt.QtCore import QObject, Qt, QThread, QEventLoop, QTimer, QUrl, QVariant, pyqtSignal, pyqtSlot
-from qgis.PyQt.QtGui import QDesktopServices, QColor, QFont, QGuiApplication, QIcon
+from qgis.PyQt.QtGui import QDesktopServices, QColor, QFont, QIcon
 from qgis.PyQt.QtWidgets import (
     QAction,
     QFileDialog,
     QDockWidget,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
     QMessageBox,
-    QPushButton,
-    QTextBrowser,
-    QVBoxLayout,
-    QWidget,
 )
 from qgis.core import (
     QgsCoordinateReferenceSystem,
@@ -3380,6 +3372,8 @@ class ThreadedAssetServer:
         self.request_timeout = request_timeout  # Configurable timeout (défaut 120s pour raster)
         from .local_assistant import LocalAssistant
         self.local_assistant = LocalAssistant(self._bridge_call)
+        from .spatial_runtime import SpatialRuntime
+        self.spatial = SpatialRuntime(self)
         # Jeton d'authentification du bridge : tiré une fois par démarrage du
         # serveur, jamais persisté, jamais écrit dans un log ni dans une URL.
         # Il n'est transmis qu'à l'UI locale, par injection d'une balise <meta>
@@ -4917,6 +4911,8 @@ class ThreadedAssetServer:
                         return
                     if not server_instance._enforce_rate_limit(self):
                         return
+                if parsed.path.startswith("/api/spatial/"):
+                    return server_instance.spatial.handle(self, "GET")
                 if parsed.path.startswith("/api/qgis/"):
                     if server_instance._handle_api_request(self, "GET"):
                         return
@@ -4933,6 +4929,9 @@ class ThreadedAssetServer:
                     )
                     return
 
+                if parsed.path.startswith("/spatial/"):
+                    from .spatial_runtime import serve_asset
+                    return serve_asset(self, parsed.path, server_instance.token)
                 self.path = parsed.path
                 if server_instance._serve_entrypoint(self, parsed.path):
                     return
@@ -4947,6 +4946,8 @@ class ThreadedAssetServer:
                     return
                 if not server_instance._enforce_rate_limit(self):
                     return
+                if parsed.path.startswith("/api/spatial/"):
+                    return server_instance.spatial.handle(self, "POST")
                 if parsed.path.startswith("/api/llm/"):
                     if server_instance._handle_llm_request(self, "POST"):
                         return
@@ -4996,6 +4997,7 @@ class ThreadedAssetServer:
         if self.httpd is None:
             return
 
+        self.spatial.reset()
         self.httpd.shutdown()
         self.httpd.server_close()
         self.httpd = None
@@ -5011,7 +5013,8 @@ class GeoAIAssistant:
         self.action = None
         self.asset_server = None
         self.bridge = None
-        self.channel = None
+        self._unloading = False
+        self._dock_engine = None
         self.dock = None
         self.view = None
         self.external_ui_url = None
@@ -5032,336 +5035,186 @@ class GeoAIAssistant:
     def _web_directory(self):
         return os.path.join(self.plugin_dir, "web")
 
+    def _spatial_entrypoint(self):
+        return os.path.join(self.plugin_dir, "spatial", "index.html")
+
     def _ensure_bridge(self):
         if self.bridge is None:
             self.bridge = QgisBridge(self.iface)
 
     def _ensure_asset_server(self):
-        web_dir = self._web_directory()
-        if not os.path.exists(self._web_entrypoint()):
+        if self._unloading:
+            return None
+        if not any(os.path.isfile(path) for path in (self._spatial_entrypoint(), self._web_entrypoint())):
             return None
 
         if self.asset_server is None:
             self._ensure_bridge()
-            request_timeout = float(os.environ.get("QGIS_BRIDGE_TIMEOUT", "120"))
             self.asset_server = ThreadedAssetServer(
-                web_dir,
+                self._web_directory(),
                 self.bridge,
                 self.main_thread_executor,
-                request_timeout=request_timeout,
+                request_timeout=float(os.environ.get("QGIS_BRIDGE_TIMEOUT", "120")),
             )
+            # Called only by the authenticated switch route via MainThreadExecutor
+            # or by the native panel on the GUI thread.
+            self.asset_server.spatial_switch = self.switch_spatial
+            # The same HTTP origin is reused while a project is replaced.
+            # Do not let history from the previous project follow the new one.
+            QgsProject.instance().cleared.connect(self.asset_server.spatial.reset)
 
         return self.asset_server.start()
 
-    def _web_url(self, bridge_mode=None):
+    def _web_url(self, view):
+        # Never pass a request-supplied URL to the desktop.
+        paths = {
+            "aurore": "spatial/index.html?view=aurore",
+            "atlas": "spatial/index.html?view=atlas",
+            "settings": "spatial/index.html?view=aurore#settings",
+            "classic": "index.html?bridge=http",
+        }
+        page = self._web_entrypoint() if view == "classic" else self._spatial_entrypoint()
+        if view not in paths or not os.path.isfile(page):
+            return None
         port = self._ensure_asset_server()
         if port is None:
             return None
+        return f"http://127.0.0.1:{port}/{paths[view]}"
 
-        page_name = os.environ.get("GEOAI_TEST_PAGE", "index.html")
-        bridge_query = f"?bridge={bridge_mode}" if bridge_mode else ""
-        return f"http://127.0.0.1:{port}/{page_name}{bridge_query}"
-
-    def _open_external_ui(self):
-        self.external_ui_url = self._web_url("http")
-        if not self.external_ui_url:
+    def _open_external_ui(self, target="aurore"):
+        url = self._web_url(target)
+        if url is None:
             return False
-
-        self._debug(f"external_ui:url={self.external_ui_url}")
         if os.environ.get("GEOAI_DISABLE_BROWSER_LAUNCH") != "1":
-            QDesktopServices.openUrl(QUrl(self.external_ui_url))
-
-        self.iface.messageBar().pushMessage(
-            "QGISAI+",
-            "Interface ouverte dans votre navigateur.",
-            level=Qgis.Info,
-            duration=5,
-        )
+            if not QDesktopServices.openUrl(QUrl(url)):
+                return False
+        self.external_ui_url = url
         return True
 
-    def _copy_to_clipboard(self, value):
-        clipboard = QGuiApplication.clipboard()
-        if clipboard is not None:
-            clipboard.setText(value)
-            self.iface.messageBar().pushMessage(
-                "QGISAI+",
-                "URL QGISAI+ copiée dans le presse-papier.",
-                level=Qgis.Success,
-                duration=4,
-            )
+    def _notice(self, text):
+        self.iface.messageBar().pushMessage("GSIE Spatial", text, level=Qgis.Warning, duration=8)
 
-    def _create_external_fallback_widget(self, url, error):
-        container = QWidget()
-        container.setObjectName("geoaiFallbackContainer")
-        container.setStyleSheet(
-            """
-            QWidget#geoaiFallbackContainer {
-                background: #08111f;
-            }
-            QFrame#geoaiFallbackCard {
-                background: qlineargradient(
-                    x1: 0, y1: 0, x2: 1, y2: 1,
-                    stop: 0 #0d1b2a,
-                    stop: 0.55 #10253b,
-                    stop: 1 #15334b
-                );
-                border: 1px solid rgba(140, 183, 255, 0.18);
-                border-radius: 18px;
-            }
-            QLabel#geoaiHeroTitle {
-                color: #f8fbff;
-                font-size: 19px;
-                font-weight: 700;
-            }
-            QLabel#geoaiHeroBody {
-                color: rgba(235, 244, 255, 0.88);
-                font-size: 12px;
-                line-height: 1.45em;
-            }
-            QLabel#geoaiBadge {
-                background: rgba(96, 165, 250, 0.16);
-                color: #bfdbfe;
-                border: 1px solid rgba(147, 197, 253, 0.18);
-                border-radius: 999px;
-                padding: 5px 10px;
-                font-size: 10px;
-                font-weight: 700;
-                letter-spacing: 0.12em;
-                text-transform: uppercase;
-            }
-            QLabel#geoaiSectionTitle {
-                color: #dbeafe;
-                font-size: 11px;
-                font-weight: 700;
-                letter-spacing: 0.12em;
-                text-transform: uppercase;
-            }
-            QTextBrowser#geoaiUrlBox, QTextBrowser#geoaiDetailBox {
-                background: rgba(5, 10, 18, 0.55);
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 12px;
-                color: #f8fbff;
-                padding: 10px;
-                selection-background-color: #2563eb;
-            }
-            QPushButton#geoaiPrimaryButton {
-                background: #0f6dff;
-                color: white;
-                border: none;
-                border-radius: 12px;
-                padding: 10px 14px;
-                font-weight: 700;
-            }
-            QPushButton#geoaiPrimaryButton:hover {
-                background: #1f7cff;
-            }
-            QPushButton#geoaiSecondaryButton {
-                background: rgba(255, 255, 255, 0.06);
-                color: #e5efff;
-                border: 1px solid rgba(255, 255, 255, 0.08);
-                border-radius: 12px;
-                padding: 10px 14px;
-                font-weight: 600;
-            }
-            QPushButton#geoaiSecondaryButton:hover {
-                background: rgba(255, 255, 255, 0.1);
-            }
-            """
-        )
+    def switch_spatial(self, view):
+        """Switch surfaces without recreating the server, sessions or dock."""
+        if view not in ("atlas", "aurore"):
+            return {"ok": False, "error": "Vue inconnue. Choisissez Atlas ou Aurore."}
+        if self._unloading or QThread.currentThread() != self.main_thread_executor.thread():
+            return {"ok": False, "error": "L’interface de QGIS est indisponible."}
+        if not os.path.isfile(self._spatial_entrypoint()):
+            return {"ok": False, "error": "Interface GSIE Spatial absente. Réinstallez l’extension complète."}
+        try:
+            if view == "aurore":
+                if not self._open_external_ui():
+                    return {"ok": False, "error": "Ouverture du navigateur refusée. Atlas reste disponible."}
+                return {"ok": True, "view": view, "engine": "browser"}
 
-        root_layout = QVBoxLayout(container)
-        root_layout.setContentsMargins(18, 18, 18, 18)
-        root_layout.setSpacing(16)
+            if self.dock is None:
+                self._create_dock()
+            self.dock.show()
+            self.dock.raise_()
+            self.iface.mainWindow().raise_()
+            self.iface.mainWindow().activateWindow()
+            return {"ok": True, "view": view, "engine": self._dock_engine}
+        except Exception as exc:
+            self._debug(f"switch_spatial:{view}:{type(exc).__name__}")
+            return {"ok": False, "error": "Impossible d’ouvrir cette vue. Vérifiez le serveur local de QGIS."}
 
-        card = QFrame()
-        card.setObjectName("geoaiFallbackCard")
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(18, 18, 18, 18)
-        card_layout.setSpacing(14)
+    def _native_panel(self):
+        from .spatial_native import SpatialNativePanel
 
-        hero_layout = QHBoxLayout()
-        hero_layout.setSpacing(14)
+        panel = SpatialNativePanel(self.asset_server, parent=self.dock)
+        old_view = self.view
+        self.view = panel
+        self._dock_engine = "native"
+        self.dock.setWidget(panel)
+        if old_view is not None:
+            old_view.hide()
+            old_view.deleteLater()
+        panel.show()
 
-        icon_label = QLabel()
-        icon_label.setFixedSize(164, 58)
-        icon_label.setPixmap(QIcon(os.path.join(self.plugin_dir, "icon.svg")).pixmap(164, 58))
-        hero_layout.addWidget(icon_label, 0, Qt.AlignmentFlag.AlignTop)
-
-        hero_text_layout = QVBoxLayout()
-        hero_text_layout.setSpacing(6)
-
-        badge = QLabel("Mode navigateur")
-        badge.setObjectName("geoaiBadge")
-        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hero_text_layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
-
-        title = QLabel("QGISAI+ fonctionne, mais via le navigateur externe")
-        title.setWordWrap(True)
-        title.setObjectName("geoaiHeroTitle")
-        hero_text_layout.addWidget(title)
-
-        body = QLabel(
-            "Le moteur Web Qt embarqué de cette installation QGIS n'est pas disponible. "
-            "L'interface QGISAI+ a donc été ouverte automatiquement dans votre navigateur, "
-            "avec le bridge local QGIS déjà actif."
-        )
-        body.setWordWrap(True)
-        body.setObjectName("geoaiHeroBody")
-        hero_text_layout.addWidget(body)
-
-        hero_layout.addLayout(hero_text_layout, 1)
-        card_layout.addLayout(hero_layout)
-
-        url_title = QLabel("URL active")
-        url_title.setObjectName("geoaiSectionTitle")
-        card_layout.addWidget(url_title)
-
-        url_box = QTextBrowser()
-        url_box.setObjectName("geoaiUrlBox")
-        url_box.setOpenExternalLinks(True)
-        url_box.setMaximumHeight(74)
-        url_box.setHtml(
-            f'<a href="{url}">{url}</a>' if url else "<span>URL indisponible</span>"
-        )
-        card_layout.addWidget(url_box)
-
-        actions_layout = QHBoxLayout()
-        actions_layout.setSpacing(10)
-
-        open_button = QPushButton("Ouvrir QGISAI+")
-        open_button.setObjectName("geoaiPrimaryButton")
-        open_button.setEnabled(bool(url))
-        open_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(url)))
-        actions_layout.addWidget(open_button)
-
-        copy_button = QPushButton("Copier l'URL")
-        copy_button.setObjectName("geoaiSecondaryButton")
-        copy_button.setEnabled(bool(url))
-        copy_button.clicked.connect(lambda: self._copy_to_clipboard(url))
-        actions_layout.addWidget(copy_button)
-
-        toggle_button = QPushButton("Voir le détail technique")
-        toggle_button.setObjectName("geoaiSecondaryButton")
-        actions_layout.addWidget(toggle_button)
-        card_layout.addLayout(actions_layout)
-
-        detail_box = QTextBrowser()
-        detail_box.setObjectName("geoaiDetailBox")
-        detail_box.setVisible(False)
-        detail_box.setMinimumHeight(180)
-        detail_box.setPlainText(str(error) if error else "Aucun détail supplémentaire.")
-        card_layout.addWidget(detail_box)
-
-        def toggle_details():
-            is_visible = not detail_box.isVisible()
-            detail_box.setVisible(is_visible)
-            toggle_button.setText(
-                "Masquer le détail technique" if is_visible else "Voir le détail technique"
-            )
-
-        toggle_button.clicked.connect(toggle_details)
-
-        root_layout.addWidget(card)
-        root_layout.addStretch(1)
-        return container
-
-    def _attach_web_channel(self, ok):
-        self._debug(f"attach_web_channel:start:{ok}")
-        if not ok or self.view is None or self.channel is None:
+    def _check_embedded(self, web, loaded, attempts=10):
+        # Some Qt builds can display HTML but cannot run the JS application.
+        # An empty pane must not strand the user away from the conversation.
+        if self._unloading or self.view is not web:
             return
 
-        self.view.page().setWebChannel(self.channel)
-        self._debug("attach_web_channel:webchannel_set")
-        self.view.page().runJavaScript(
-            """
-            if (typeof QWebChannel !== 'undefined' && window.qt && window.qt.webChannelTransport) {
-              new QWebChannel(window.qt.webChannelTransport, function(channel) {
-                window.qgis = channel.objects.qgis;
-              });
-            }
-            """
-        )
-        self._debug("attach_web_channel:init_js_sent")
+        def checked(ready):
+            if self._unloading or self.view is not web or ready:
+                return
+            if loaded and attempts > 0:
+                QTimer.singleShot(1000, lambda: self._check_embedded(web, True, attempts - 1))
+                return
+            try:
+                self._native_panel()
+                self._notice("Moteur web indisponible. Atlas utilise le panneau natif de QGIS.")
+            except Exception:
+                self._dispose_dock()
+                self._notice("Atlas est indisponible. Utilisez « Aurore · Navigateur » dans le menu.")
+
+        if loaded:
+            web.page().runJavaScript("window.gsieReady === true", checked)
+        else:
+            checked(False)
 
     def _create_dock(self):
-        self._debug("create_dock:start")
-        self.dock = QDockWidget("QGISAI+", self.iface.mainWindow())
-        self._debug("create_dock:dock_created")
-        self.dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
-        self.dock.setMinimumWidth(420)
-        self.dock.setWindowIcon(QIcon(os.path.join(self.plugin_dir, "icon.svg")))
-
-        container = QWidget()
-        self._debug("create_dock:container_created")
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-
-        if QWebEngineView is None or QWebChannel is None:
-            self._open_external_ui()
-            self._debug(f"create_dock:web_import_error={WEB_IMPORT_ERROR!r}")
-            layout.addWidget(
-                self._create_external_fallback_widget(
-                    self.external_ui_url or "",
-                    WEB_IMPORT_ERROR,
-                )
+        url = self._web_url("atlas")
+        if not url:
+            raise RuntimeError("Interface Atlas absente.")
+        self.dock = QDockWidget("GSIE Spatial · Atlas", self.iface.mainWindow())
+        self.dock.setObjectName("GSIESpatialAtlas")
+        try:
+            self.dock.setAllowedAreas(
+                Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
             )
-            self.dock.setWidget(container)
+            self.dock.setMinimumWidth(420)
+            self.dock.setWindowIcon(QIcon(os.path.join(self.plugin_dir, "icon.svg")))
+
+            if QWebEngineView is None:
+                self._native_panel()
+            else:
+                try:
+                    web = QWebEngineView(self.dock)
+                    self.view = web
+                    self._dock_engine = "webengine"
+                    self.dock.setWidget(web)
+                    # No WebChannel object is exposed to page scripts. Both
+                    # surfaces use the same guarded loopback HTTP API.
+                    web.loadFinished.connect(lambda ok: self._check_embedded(web, ok))
+                    web.setUrl(WebQUrl(url))
+                except Exception:
+                    self._native_panel()
             self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
-            self._debug("create_dock:web_runtime_unavailable")
+        except Exception:
+            self._dispose_dock()
+            raise
+
+    def _dispose_dock(self):
+        if self.dock is None:
             return
-
-        self.view = QWebEngineView()
-        self._debug("create_dock:view_created")
-        self.channel = QWebChannel()
-        self._debug("create_dock:channel_created")
-        self._ensure_bridge()
-        self._debug("create_dock:bridge_created")
-        self.channel.registerObject("qgis", self.bridge)
-        self._debug("create_dock:object_registered")
-        self.view.loadFinished.connect(self._attach_web_channel)
-        self._debug("create_dock:load_signal_connected")
-
-        entrypoint = self._web_entrypoint()
-        self._debug(f"create_dock:entrypoint={entrypoint}")
-        web_url = self._web_url()
-        if web_url is not None:
-            self._debug(f"create_dock:web_url={web_url}")
-            self.view.setUrl(WebQUrl(web_url))
-            self._debug("create_dock:url_set")
-        else:
-            self.view.setHtml(
-                """
-                <html>
-                  <body style="font-family: sans-serif; padding: 24px; background: #131314; color: #e3e3e3;">
-                    <h2>Build web introuvable</h2>
-                    <p>Exécutez <code>npm install</code> puis <code>npm run build</code> pour générer le dossier <code>qgis_plugin/web</code>.</p>
-                  </body>
-                </html>
-                """,
-                WebQUrl.fromLocalFile(self.plugin_dir + os.sep),
-            )
-            self._debug("create_dock:html_fallback_set")
-
-        layout.addWidget(self.view)
-        self._debug("create_dock:view_added")
-        self.dock.setWidget(container)
-        self._debug("create_dock:widget_set")
-        self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
-        self._debug("create_dock:dock_added")
+        dock, view, engine = self.dock, self.view, self._dock_engine
+        self.dock = self.view = self._dock_engine = None
+        try:
+            if engine == "native" and hasattr(view, "shutdown"):
+                view.shutdown()
+            elif engine == "webengine":
+                view.stop()
+        finally:
+            self.iface.removeDockWidget(dock)
+            dock.deleteLater()
 
     def initGui(self):
         self._debug("initGui:start")
         icon_path = os.path.join(self.plugin_dir, "icon.svg")
 
         # Action principale avec configuration
-        action_name = ICON_CONFIG.get("name", "QGISAI+")
-        action_tooltip = ICON_CONFIG.get("tooltip", "Ouvrir l'assistant IA QGISAI+")
-        action_status_tip = ICON_CONFIG.get("status_tip", "Assistant IA pour QGIS")
-        action_whats_this = ICON_CONFIG.get("whats_this", "")
+        action_name = ICON_CONFIG.get("name", "GSIE Spatial")
+        action_tooltip = ICON_CONFIG.get("tooltip", "Ouvrir le panneau Atlas dans QGIS")
+        action_status_tip = "GSIE Spatial · Atlas dans QGIS et Aurore dans le navigateur"
+        action_whats_this = (
+            "Atlas et Aurore partagent la discussion du projet en cours. "
+            "Ouvrez les paramètres pour connecter un modèle local ou une API."
+        )
         action_shortcut = ICON_CONFIG.get("shortcut", "Ctrl+Shift+G")
-        action_text = ICON_CONFIG.get("text", "QGISAI+")
-        show_text = ICON_CONFIG.get("show_text", True)
-        icon_size = ICON_CONFIG.get("icon_size", 24)
 
         self.action = QAction(QIcon(icon_path), action_name, self.iface.mainWindow())
         self.action.setObjectName("GeoAIAssistantAction")
@@ -5393,11 +5246,15 @@ class GeoAIAssistant:
         if use_submenu:
             self.geoai_menu = self.menu.addMenu(menu_name)
             self.geoai_menu.setObjectName("GeoAIMenu")
+            if menu_name == "&QGISAI+":
+                self.geoai_menu.setTitle("&GSIE Spatial")
             if show_icon:
                 self.geoai_menu.setIcon(QIcon(icon_path))
             
             # Action principale dans le sous-menu
             self.geoai_menu.addAction(self.action)
+            self.geoai_menu.addAction("Aurore · Navigateur", lambda: self._launch_browser("aurore"))
+            self.geoai_menu.addAction("Interface classique", lambda: self._launch_browser("classic"))
             
             # Ajouter les items du menu
             menu_items = MENU_CONFIG.get("items", [])
@@ -5450,203 +5307,82 @@ class GeoAIAssistant:
             except Exception:
                 pass
 
-        # Auto-show dock au démarrage QGIS (configurable)
-        show_dock_on_startup = os.environ.get("QGIS_PLUGIN_SHOW_DOCK_ON_STARTUP", "1") == "1"
-        if show_dock_on_startup:
-            try:
-                if self.dock is None:
-                    self._create_dock()
-                # Délai pour que QGIS se stabilise avant d'afficher le dock
-                from qgis.PyQt.QtCore import QTimer
-                QTimer.singleShot(500, lambda: self.dock.show() if self.dock else None)
-                self._debug("initGui:dock_scheduled_for_display")
-            except Exception as e:
-                self._debug(f"initGui:dock_show_error {e}")
-
+        # Delay until the QGIS workspace is ready. Never open an external
+        # browser automatically during application startup.
+        if os.environ.get("QGIS_PLUGIN_SHOW_DOCK_ON_STARTUP", "1") == "1":
+            def on_startup():
+                if not self._unloading and self.dock is None:
+                    result = self.switch_spatial("atlas")
+                    if not result["ok"]:
+                        self._notice(result["error"])
+            QTimer.singleShot(500, on_startup)
         self._debug("initGui:end")
 
     def run(self):
-        """Lance l'interface QGISAI+ dans le navigateur externe"""
-        self._debug("run:start")
+        """Open Atlas first, preserving the classic UI as an explicit fallback."""
+        result = self.switch_spatial("atlas")
+        if not result["ok"]:
+            self._notice(result["error"])
+            if not self._unloading:
+                self._launch_browser("aurore" if os.path.isfile(self._spatial_entrypoint()) else "classic")
 
+    def _launch_browser(self, target):
         try:
-            # Priorité 1: servir les assets buildés depuis le plugin (bridge QGIS intégré)
-            if self._open_external_ui():
-                self._debug("run:external_ui_opened")
+            if self._open_external_ui(target):
                 return
+        except Exception as exc:
+            self._debug(f"browser:{target}:{type(exc).__name__}")
+        self._notice("Ouverture impossible. Vérifiez les fichiers de l’extension et le navigateur par défaut.")
 
-            # Priorité 2: fallback sur Vite dev server si les assets ne sont pas buildés
-            self._debug("run:fallback_vite")
-            import webbrowser
-            import subprocess
-            import time
-            server_url = "http://localhost:5173"
-            project_path = r"c:\Users\camil\Desktop\Micro Entreprise\04_PROJETS_EN_COURS\Projet\GeoSylva_AI_QGIS_OpenRouter"
-
-            # Vérifier si le serveur Vite est déjà en cours
-            server_running = False
-            try:
-                import urllib.request
-                urllib.request.urlopen(server_url, timeout=2)
-                server_running = True
-            except:
-                pass
-
-            if not server_running:
-                self.iface.messageBar().pushMessage(
-                    "QGISAI+",
-                    "Démarrage du serveur de développement...",
-                    Qgis.MessageLevel.Info,
-                    3
-                )
-                try:
-                    subprocess.Popen(
-                        "npm run dev",
-                        cwd=project_path,
-                        shell=True,
-                        creationflags=subprocess.CREATE_NEW_CONSOLE
-                    )
-                    from qgis.PyQt.QtWidgets import QApplication
-                    for i in range(30):
-                        time.sleep(1)
-                        QApplication.processEvents()
-                        try:
-                            urllib.request.urlopen(server_url, timeout=2)
-                            server_running = True
-                            break
-                        except:
-                            pass
-                except Exception as e:
-                    self.iface.messageBar().pushMessage(
-                        "QGISAI+",
-                        f"Serveur non démarré: {str(e)} — lancez 'npm run dev' manuellement",
-                        Qgis.MessageLevel.Warning,
-                        8
-                    )
-
-            webbrowser.open(server_url)
-            self.iface.messageBar().pushMessage(
-                "QGISAI+",
-                "Interface QGISAI+ ouverte dans votre navigateur.",
-                Qgis.MessageLevel.Success,
-                3
-            )
-            self._debug("run:browser_opened")
-
-        except Exception as e:
-            self._debug(f"run:error {e}")
-            self.iface.messageBar().pushMessage(
-                "QGISAI+",
-                f"Erreur: {str(e)}",
-                Qgis.MessageLevel.Critical,
-                5
-            )
-
-        self._debug("run:end")
-    
     def _open_settings(self):
-        """Ouvre les paramètres du plugin"""
-        self._debug("open_settings:start")
+        self._launch_browser("settings")
 
-        # Ouvrir le dock et afficher un message
-        if self.dock is None:
-            self._create_dock()
-
-        self.dock.show()
-        self.dock.raise_()
-
-        # Informer l'utilisateur que les paramètres sont dans l'interface web
-        self.iface.messageBar().pushMessage(
-            "QGISAI+",
-            "Les paramètres sont accessibles depuis l'interface web (icône ⚙️ en bas à droite).",
-            level=Qgis.Info,
-            duration=5,
-        )
-
-        # Si le bridge est disponible, envoyer un signal pour ouvrir les paramètres
-        if self.bridge and hasattr(self.bridge, 'open_settings'):
-            try:
-                self.bridge.open_settings()
-                self._debug("open_settings:signal_sent")
-            except Exception as e:
-                self._debug(f"open_settings:signal_error={e}")
-
-        self._debug("open_settings:end")
-    
     def _open_help(self):
-        """Ouvre la documentation"""
-        self._debug("open_help:start")
-        # Chercher le fichier README.md
-        readme_path = os.path.join(self.plugin_dir, "README.md")
-        if os.path.exists(readme_path):
-            # Ouvrir avec le navigateur par défaut
-            QDesktopServices.openUrl(QUrl.fromLocalFile(readme_path))
-            self._debug("open_help:readme_opened")
-        else:
-            # Fallback: ouvrir la documentation en ligne
-            QDesktopServices.openUrl(QUrl("https://github.com/NeooeN45/QGISIA2"))
-            self.iface.messageBar().pushMessage(
-                "QGISAI+",
-                "Documentation en ligne ouverte dans votre navigateur.",
-                level=Qgis.Info,
-                duration=3,
-            )
-            self._debug("open_help:online_opened")
-        self._debug("open_help:end")
-    
-    def _open_about(self):
-        """Affiche la boîte de dialogue À propos"""
-        self._debug("open_about:start")
-        from qgis.PyQt.QtWidgets import QMessageBox
-        
-        about_text = """
-        <h2>QGISAI+</h2>
-        <p><b>Assistant IA pour QGIS</b></p>
-        <p>QGISAI+ est un assistant intelligent qui vous aide à accomplir 
-        des tâches SIG complexes en langage naturel.</p>
-        
-        <h3>Fonctionnalités:</h3>
-        <ul>
-            <li>Commandes en langage naturel</li>
-            <li>Gestion de couches QGIS</li>
-            <li>Exécution de scripts PyQGIS</li>
-            <li>Intégration avec OpenRouter, Google Gemini, Ollama</li>
-        </ul>
-        
-        <h3>Raccourci clavier:</h3>
-        <p>Ctrl+Shift+G pour ouvrir le panneau</p>
-        
-        <p><i>Version 2.0.0</i></p>
-        """
-        
-        QMessageBox.about(
-            self.iface.mainWindow(),
-            "À propos de QGISAI+",
-            about_text
+        """Prefer the documentation packaged with the installed plugin."""
+        readme = os.path.join(self.plugin_dir, "README.md")
+        url = QUrl.fromLocalFile(readme) if os.path.isfile(readme) else QUrl(
+            "https://github.com/NeooeN45/QGISIAPRO"
         )
-        self._debug("open_about:end")
+        if not QDesktopServices.openUrl(url):
+            self._notice("La documentation n’a pas pu être ouverte.")
+
+    def _open_about(self):
+        QMessageBox.about(
+            self.iface.mainWindow(), "À propos de GSIE Spatial",
+            "<h2>GSIE Spatial</h2>"
+            "<p><b>Atlas</b> ouvre l’assistant dans QGIS. <b>Aurore</b> permet de poursuivre "
+            "la même discussion dans votre navigateur.</p>"
+            "<p>Les outils locaux permettent de contrôler des couches, de comparer deux versions "
+            "et de créer des zones tampons. Pour le dialogue libre, connectez un modèle local "
+            "ou une API dans les paramètres.</p>"
+            "<p>L’historique est temporaire. Il est effacé au changement de projet "
+            "ou à la fermeture de l’extension.</p>"
+        )
 
     def unload(self):
-        self._debug("unload:start")
-        
-        # Arrêter le serveur d'assets
-        if self.asset_server is not None:
-            self.asset_server.stop()
-            self.geoai_menu.deleteLater()
-        
-        # Supprimer l'action principale
+        self._unloading = True
+        try:
+            self._dispose_dock()
+        finally:
+            if self.asset_server is not None:
+                try:
+                    QgsProject.instance().cleared.disconnect(self.asset_server.spatial.reset)
+                except (TypeError, RuntimeError):
+                    pass  # The signal may already be disconnected during QGIS shutdown.
+                self.asset_server.spatial_switch = None
+                self.asset_server.stop()
+                self.asset_server = None
         if self.action is not None:
             self.iface.removeToolBarIcon(self.action)
-            self.iface.removePluginMenu("&QGISAI+", self.action)
+            if not hasattr(self, "geoai_menu"):
+                self.iface.removePluginMenu(MENU_CONFIG.get("name", "&QGISAI+"), self.action)
             self.action.deleteLater()
             self.action = None
-        
-        # Nettoyer les autres actions
-        if hasattr(self, 'settings_action'):
-            self.settings_action.deleteLater()
-        if hasattr(self, 'help_action'):
-            self.help_action.deleteLater()
-        if hasattr(self, 'about_action'):
-            self.about_action.deleteLater()
-
+        if hasattr(self, "geoai_menu"):
+            self.geoai_menu.deleteLater()
+            del self.geoai_menu
+        for name in ("settings_action", "help_action", "about_action"):
+            if hasattr(self, name):
+                getattr(self, name).deleteLater()
+                delattr(self, name)
         self._debug("unload:end")

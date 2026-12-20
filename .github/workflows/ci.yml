@@ -26,6 +26,11 @@ jobs:
           cache: npm
       - name: Install deps
         run: npm ci
+      - name: Syntaxe JavaScript de GSIE Spatial
+        run: |
+          for script in QGISIA2/spatial/*.js; do
+            node --check "$script"
+          done
       - name: Typecheck
         run: npm run lint
       - name: Unit tests
@@ -73,6 +78,40 @@ jobs:
       - name: Release metadata consistency
         # The identity migration also aligned npm manifest and lock versions.
         run: python scripts/check_release_versions.py --strict-npm
+
+  spatial-clients:
+    name: GSIE Spatial (Chrome et panneau QGIS natif)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Installer PyQGIS, Processing et Playwright
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-qgis qgis-common qgis-providers python3-venv iproute2
+          test -f /usr/share/qgis/python/plugins/processing/__init__.py
+          command -v google-chrome
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/playwright"
+          "$RUNNER_TEMP/playwright/bin/python" -m pip install playwright==1.52.0
+      - name: Vérifier les échanges Aurore et Atlas sur la boucle locale
+        shell: bash
+        run: |
+          mkdir -m 700 "$RUNNER_TEMP/gsie-qt"
+          # Seule l'interface locale est active. Les tests s'exécutent sans privilèges.
+          sudo unshare --net bash -eu -c '
+            ip link set lo up
+            exec sudo -u "$SUDO_USER" -- "$@"
+          ' -- /usr/bin/env \
+            QT_QPA_PLATFORM=offscreen \
+            XDG_RUNTIME_DIR="$RUNNER_TEMP/gsie-qt" \
+            XDG_CONFIG_HOME="$RUNNER_TEMP/gsie-qt" \
+            PYTHONPATH="$GITHUB_WORKSPACE:/usr/share/qgis/python/plugins" \
+            GSIE_BROWSER_PYTHON="$RUNNER_TEMP/playwright/bin/python" \
+            GSIE_CHROMIUM="$(command -v google-chrome)" \
+            /usr/bin/python3 scripts/smoke_spatial_clients.py
 
   mcp-evals:
     name: MCP stdio and offline evaluation (blocking)
@@ -137,6 +176,13 @@ jobs:
           mkdir -p artifact-check
           unzip -q dist/QGISIA2.zip -d artifact-check
           test -f artifact-check/QGISIA2/geoai_assistant.py
+          for asset in index.html app.js art.js icons.js app.css marque.svg aurore.webp \
+            fonts/{Inter,Manrope}_{400Regular,700Bold}.woff fonts/{inter,manrope}-OFL.txt; do
+            test -f "artifact-check/QGISIA2/spatial/$asset" || { echo "Fichier absent : $asset"; exit 1; }
+          done
+          for module in runtime sessions native api ollama; do
+            test -f "artifact-check/QGISIA2/spatial_$module.py"
+          done
           # Ce qui ne doit jamais etre livre.
           ! find artifact-check -name '__pycache__' -o -name '*.pyc' | grep -q .
           ! test -d artifact-check/QGISIA2/vendor
