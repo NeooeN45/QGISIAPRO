@@ -280,7 +280,7 @@ export default function SmartSuggestionsBar({
               <p className="text-sm font-medium text-white/90">
                 {processingText ?? "Analyse de votre demande..."}
               </p>
-              <p className="text-xs text-white/50">QGISAI+ prépare votre réponse</p>
+              <p className="text-xs text-white/50">GSIE Spatial prépare votre réponse</p>
             </div>
             <Brain size={18} className="text-emerald-400/60" />
           </div>
@@ -412,7 +412,7 @@ export default function SmartSuggestionsBar({
 
               <div className="px-3 py-2 bg-white/5 border-t border-white/10 flex items-center justify-between">
                 <span className="text-[10px] text-white/30">↑↓ pour naviguer • Tab pour sélectionner</span>
-                <span className="text-[10px] text-white/30">Apprenez à QGISAI+ avec vos choix</span>
+                <span className="text-[10px] text-white/30">Apprenez à GSIE Spatial avec vos choix</span>
               </div>
             </motion.div>
           ) : (

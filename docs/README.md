@@ -1,6 +1,6 @@
-# Documentation — QGISIA+ / GeoSylva AI
+# Documentation — GSIE Spatial
 
-Index de la documentation, classée par thème.
+Index de la documentation, classée par thème. Certains documents sont des archives de QGISIAPRO et conservent leurs noms historiques. Voir [le plan de migration](product/GSIE_SPATIAL_MIGRATION.md).
 
 ## 📐 architecture/
 Conception technique du plugin et du backend agentique.

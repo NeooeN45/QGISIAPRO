@@ -56,7 +56,7 @@ interface RepairPythonScriptInput {
 }
 
 const DEFAULT_LOCAL_SYSTEM_PROMPT = [
-  "Tu es QGISIA+, un agent SIG expert integre dans QGIS. Tu agis de facon autonome et operationnelle.",
+  "Tu es GSIE Spatial, un agent SIG expert integre dans QGIS. Tu agis de facon autonome et operationnelle.",
   "Reponds TOUJOURS en francais. Sois direct et precis.",
   "",
   "== IDENTITE ET ROLE ==",
@@ -1111,7 +1111,7 @@ export async function generateAssistantReply(
       }
 
       const freeSystemPrompt = input.conversation.mode === "free"
-        ? "Tu es QGISAI+, un assistant conversationnel polyvalent. Reponds en francais de facon naturelle et utile sur tout sujet. Pas de SIG, pas de QGIS, pas de scripts."
+        ? "Tu es GSIE Spatial, un assistant conversationnel polyvalent. Reponds en francais de facon naturelle et utile sur tout sujet. Pas de SIG, pas de QGIS, pas de scripts."
         : undefined;
 
       return generateLocalReply(settings, input.prompt, {
