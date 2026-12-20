@@ -1,0 +1,10 @@
+[package]
+name = "gsie-spatial-rust-poc"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Isolated normalized-difference raster kernel for GSIE Spatial experiments"
+license = "MIT"
+publish = false
+
+[dependencies]
