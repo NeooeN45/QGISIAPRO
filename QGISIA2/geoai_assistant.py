@@ -182,11 +182,12 @@ class QgisBridge(BridgeQObject):
         if not layer_ref:
             return None
 
-        layers = QgsProject.instance().mapLayersByName(layer_ref)
-        if layers:
-            return layers[0]
-
-        return QgsProject.instance().mapLayer(layer_ref)
+        project = QgsProject.instance()
+        layer = project.mapLayer(layer_ref)
+        if layer is not None:
+            return layer
+        layers = project.mapLayersByName(layer_ref)
+        return layers[0] if len(layers) == 1 else None
 
     def _notify(self, message, level=Qgis.Info, duration=4):
         self.iface.messageBar().pushMessage("QGISAI+", message, level=level, duration=duration)
@@ -339,8 +340,9 @@ class QgisBridge(BridgeQObject):
             return diagnostics
 
         feature_count = int(layer.featureCount())
-        sampled_feature_count = min(feature_count, self.DIAGNOSTIC_SAMPLE_LIMIT)
-        is_sampled = feature_count > self.DIAGNOSTIC_SAMPLE_LIMIT
+        sampled_feature_count = 0
+        unchecked = 0
+        is_sampled = False
         field_names = [field.name() for field in layer.fields()]
         field_null_counts = {field_name: 0 for field_name in field_names}
         invalid_geometry_count = 0
@@ -348,25 +350,25 @@ class QgisBridge(BridgeQObject):
 
         for index, feature in enumerate(layer.getFeatures()):
             if index >= self.DIAGNOSTIC_SAMPLE_LIMIT:
+                is_sampled = True
                 break
-
-            geometry = feature.geometry()
-            if geometry is None or geometry.isNull():
-                empty_geometry_count += 1
-            else:
-                try:
-                    if geometry.isEmpty():
-                        empty_geometry_count += 1
-                    elif not geometry.isGeosValid():
-                        invalid_geometry_count += 1
-                except Exception:
-                    pass
+            sampled_feature_count += 1
+            try:
+                geometry = feature.geometry()
+                if geometry is None or geometry.isNull() or geometry.isEmpty():
+                    empty_geometry_count += 1
+                elif not geometry.isGeosValid():
+                    invalid_geometry_count += 1
+            except Exception:
+                unchecked += 1
 
             for field_name in field_names:
                 raw_value = feature[field_name]
-                if raw_value in (None, ""):
+                if (raw_value is None or (isinstance(raw_value, str) and not raw_value.strip())
+                        or (isinstance(raw_value, QVariant) and raw_value.isNull())):
                     field_null_counts[field_name] += 1
 
+        is_sampled = is_sampled or sampled_feature_count != feature_count
         denominator = sampled_feature_count or 1
         field_diagnostics = []
         for field in layer.fields():
@@ -376,7 +378,7 @@ class QgisBridge(BridgeQObject):
                     "name": field.name(),
                     "type": field.typeName(),
                     "nullCount": null_count,
-                    "fillRate": round(max(0.0, 1.0 - (null_count / denominator)), 4),
+                    "fillRate": round(max(0.0, 1.0 - (null_count / denominator)), 4) if sampled_feature_count else 0.0,
                 }
             )
 
@@ -385,6 +387,8 @@ class QgisBridge(BridgeQObject):
             warnings.append("La couche est vide.")
         if summary["selectedFeatureCount"] == 0:
             warnings.append("Aucune entité n'est sélectionnée.")
+        if unchecked:
+            warnings.append(f"{unchecked} géométrie(s) non vérifiée(s).")
         if invalid_geometry_count > 0:
             warnings.append(
                 f"{invalid_geometry_count} géométrie(s) invalide(s) détectée(s) sur l'échantillon."
@@ -412,6 +416,7 @@ class QgisBridge(BridgeQObject):
                 "sampledFeatureCount": sampled_feature_count,
                 "isSampled": is_sampled,
                 "invalidGeometryCount": invalid_geometry_count,
+                "uncheckedGeometryCount": unchecked,
                 "emptyGeometryCount": empty_geometry_count,
                 "warnings": warnings,
                 "fieldDiagnostics": field_diagnostics,
@@ -2233,45 +2238,21 @@ class QgisBridge(BridgeQObject):
 
     @BridgeSlot(str, str, str, result=str)
     def bufferLayer(self, layer_ref, distance, output_name):
-        """Cree une zone tampon (buffer) autour des entites d'une couche vectorielle.
-        Ex: 'buffer de 500m autour des ecoles'. Distance dans l'unite du CRS de la couche.
-        """
-        src = self._find_layer(str(layer_ref or "").strip())
-        if not isinstance(src, QgsVectorLayer):
-            self._notify("Couche vectorielle introuvable pour le buffer.", Qgis.Warning)
-            return ""
-        try:
-            dist = float(str(distance).replace(",", "."))
-        except ValueError:
-            self._notify("Distance de buffer invalide.", Qgis.Warning)
-            return ""
+        """Create a temporary buffer only in a verified metric CRS."""
+        from .metric_buffer import create_metric_buffer
+        # Older clients pass a name. Preserve unambiguous names, never pick
+        # the first of several matching layers.
+        layer = self._find_layer(layer_ref)
+        resolved = layer.id() if layer is not None else ""
+        report = create_metric_buffer(self, resolved, distance, output_name)
+        if report["ok"]:
+            report["distance"] = report["distance_m"]
+        return json.dumps(report, ensure_ascii=False)
 
-        final_name = str(output_name or "").strip() or f"{src.name()}_buffer_{dist:g}"
-        crs_id = src.crs().authid() or "EPSG:4326"
-        buf = QgsVectorLayer(f"Polygon?crs={crs_id}", final_name, "memory")
-        buf.dataProvider().addAttributes(src.fields())
-        buf.updateFields()
-
-        out_feats = []
-        for feat in src.getFeatures():
-            geom = feat.geometry()
-            if geom is None or geom.isEmpty():
-                continue
-            nf = QgsFeature(buf.fields())
-            nf.setAttributes(feat.attributes())
-            nf.setGeometry(geom.buffer(dist, 12))
-            out_feats.append(nf)
-
-        buf.dataProvider().addFeatures(out_feats)
-        buf.updateExtents()
-        if self._add_layer_to_project(buf, final_name, source="Buffer") is None:
-            self._notify("Le buffer n'a pas pu etre charge.", Qgis.Warning)
-            return ""
-
-        message = f"Buffer cree : {final_name} ({len(out_feats)} entites, {dist:g} u)."
-        self._notify(message, Qgis.Success)
-        return json.dumps({"ok": True, "layer": final_name,
-                           "features": len(out_feats), "distance": dist}, ensure_ascii=False)
+    @BridgeSlot(str, str, str, result=str)
+    def compareLayerVersions(self, before_id, after_id, key):
+        from .layer_comparison import compare_layers
+        return json.dumps(compare_layers(before_id, after_id, key), ensure_ascii=False)
 
     @BridgeSlot(str, str, str, result=str)
     def saveVectorLayer(self, layer_ref, output_path, driver):
@@ -3397,6 +3378,8 @@ class ThreadedAssetServer:
         self.thread = None
         self.port = None
         self.request_timeout = request_timeout  # Configurable timeout (défaut 120s pour raster)
+        from .local_assistant import LocalAssistant
+        self.local_assistant = LocalAssistant(self._bridge_call)
         # Jeton d'authentification du bridge : tiré une fois par démarrage du
         # serveur, jamais persisté, jamais écrit dans un log ni dans une URL.
         # Il n'est transmis qu'à l'UI locale, par injection d'une balise <meta>
@@ -3537,6 +3520,11 @@ class ThreadedAssetServer:
                 result = self._bridge_call("getLayersList")
             elif route == "/api/qgis/getLayersCatalog":
                 result = self._bridge_call("getLayersCatalog")
+            elif route == "/api/qgis/getLayerReferences":
+                catalog = json.loads(self._bridge_call("getLayersCatalog"))
+                # Do not expose filter expressions to an external model.
+                keys = ("id", "name", "type", "geometryType", "crs", "featureCount")
+                result = [{k: row[k] for k in keys} for row in catalog]
             elif route == "/api/qgis/getLayerFields":
                 result = self._bridge_call(
                     "getLayerFields",
@@ -3713,6 +3701,13 @@ class ThreadedAssetServer:
                     body.get("polygonId", ""),
                     body.get("prefix", ""),
                 )
+            elif route == "/api/qgis/compareLayerVersions" and request_method == "POST":
+                report = json.loads(self._bridge_call(
+                    "compareLayerVersions", body.get("beforeId", ""),
+                    body.get("afterId", ""), body.get("key", ""),
+                ))
+                self._send_json(handler, 200, {"ok": report["ok"], "result": report})
+                return True
             elif route == "/api/qgis/bufferLayer":
                 result = self._bridge_call(
                     "bufferLayer",
@@ -3720,6 +3715,10 @@ class ThreadedAssetServer:
                     str(body.get("distance", "0")),
                     body.get("outputName", ""),
                 )
+                # Keep the legacy serialized result while exposing application failure.
+                report = json.loads(result)
+                self._send_json(handler, 200, {"ok": report["ok"], "result": result})
+                return True
             elif route == "/api/qgis/saveVectorLayer":
                 result = self._bridge_call(
                     "saveVectorLayer",
@@ -3930,14 +3929,13 @@ class ThreadedAssetServer:
                 return True
             else:
                 return False
-        except Exception as exc:
+        except Exception:
             self._send_json(
                 handler,
                 500,
                 {
                     "ok": False,
-                    "error": str(exc),
-                    "traceback": traceback.format_exc(),
+                    "error": "Échec de la commande QGIS. Vérifie la couche et les paramètres.",
                 },
             )
             return True
@@ -3948,10 +3946,76 @@ class ThreadedAssetServer:
     # ========================================================================
     # LLM Gateway (Sprint 1) — endpoints /api/llm/*
     # ========================================================================
+    def _send_agent_result(self, handler, result):
+        failed = result.get("status") == "failed"
+        payload = {"ok": not failed, "result": result}
+        if failed:
+            payload["error"] = result["content"]
+        self._send_json(handler, 200, payload)
+
+    def _try_local_agent(self, handler, route, body):
+        """Use QGIS directly before loading the model SDK or looking up keys."""
+        from .local_assistant import plan_request
+        if route == "/api/llm/agent/respond":
+            sid = body.get("session_id")
+            if not isinstance(sid, str) or not sid.startswith("local-"):
+                if body.get("local_only"):
+                    self._send_json(handler, 400, {"ok": False, "error": "local_session_required"})
+                    return True
+                return False
+            result = self.local_assistant.resume(sid, body.get("selected_option"))
+            if "error" in result:
+                self._send_json(handler, 400, {"ok": False, "error": result["error"]})
+                return True
+        elif route == "/api/llm/agent":
+            messages = body.get("messages") or []
+            if messages:
+                if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+                    self._send_json(handler, 400, {"ok": False, "error": "invalid_messages"})
+                    return True
+                last = messages[-1]
+                query = last.get("content") if last.get("role") == "user" else None
+            else:
+                query = body.get("query") or body.get("message")
+            if (not isinstance(query, (str, list)) or not query
+                    or any(type(body[k]) is not bool for k in ("local_only", "stream", "auto_mode") if k in body)):
+                self._send_json(handler, 400, {"ok": False, "error": "invalid_agent_request"})
+                return True
+            if type(body.get("max_iters", 30)) is not int or not 1 <= body.get("max_iters", 30) <= 100:
+                self._send_json(handler, 400, {"ok": False, "error": "invalid_max_iters"})
+                return True
+            plan = plan_request(query)
+            if plan is not None:
+                result = self.local_assistant.run(plan)
+            elif body.get("local_only"):
+                result = {
+                    "status": "needs_input", "engine": "local", "model_calls": 0,
+                    "iterations": 0, "trace": [],
+                    "content": "En local, je peux lister ou contrôler les couches, comparer deux versions et créer un tampon métrique.",
+                }
+            else:
+                return False
+        else:
+            return False
+        if not body.get("stream"):
+            self._send_agent_result(handler, result)
+            return True
+        self._sse_start(handler)
+        if result.get("paused"):
+            self._sse_emit(handler, {"type": "ask_user", "session_id": result["session_id"],
+                                     "question": result["question"], "options": result["options"]})
+        self._sse_emit(handler, {"type": "final", "trace_len": 0, **result})
+        handler.wfile.write(b"data: [DONE]\n\n")
+        handler.wfile.flush()
+        return True
+
     def _handle_llm_request(self, handler, request_method):
         parsed = urlparse(handler.path)
         route = parsed.path
         body = self._read_json_body(handler) if request_method == "POST" else {}
+
+        if request_method == "POST" and self._try_local_agent(handler, route, body):
+            return True
 
         # Clés API : persistance transparente + réinjection. La 1ère clé fournie
         # par le frontend est mémorisée (QgsSettings) ; ensuite chaque requête est
@@ -3993,6 +4057,11 @@ class ThreadedAssetServer:
 
             if route == "/api/llm/health":
                 status = llm_gateway.health()
+                status["local_agent"] = {
+                    "available": True, "requires_model": False,
+                    "actions": ["catalog", "audit", "compare", "delivery", "buffer"],
+                    "sample_limit": QgisBridge.DIAGNOSTIC_SAMPLE_LIMIT,
+                }
                 self._send_json(handler, 200, {"ok": True, **status})
                 return True
 
@@ -4017,7 +4086,7 @@ class ThreadedAssetServer:
                 # Installation synchrone pour debug (bloquant mais informatif)
                 try:
                     result = llm_installer.install_if_needed()
-                    self._send_json(handler, 200, {"ok": True, **result})
+                    self._send_json(handler, 200, {"ok": result.get("success", False), **result})
                 except Exception as e:
                     self._send_json(handler, 500, {"ok": False, "error": str(e)})
                 return True
@@ -4039,13 +4108,11 @@ class ThreadedAssetServer:
                     "layer_import_logs": getattr(self, '_layer_import_logs', []),
                     "layer_import_error_count": len(getattr(self, '_layer_import_logs', [])),
                 }
-                try:
-                    import subprocess
-                    r = subprocess.run([sys.executable, "-m", "pip", "--version"],
-                                     capture_output=True, text=True, timeout=10)
-                    diag["pip_path"] = r.stdout.strip() if r.returncode == 0 else f"error: {r.stderr}"
-                except Exception as e:
-                    diag["pip_path"] = f"exception: {e}"
+                python = llm_installer._resolve_python()
+                ready, version = llm_installer._check_pip_version(python) if python else (False, None)
+                diag["pip_path"] = f"pip {version}" if ready else None
+                diag["pip_ready"] = ready
+                diag["local_agent_available"] = True
                 self._send_json(handler, 200, {"ok": True, **diag})
                 return True
 
@@ -4305,7 +4372,8 @@ class ThreadedAssetServer:
             if route == "/api/llm/agent":
                 # Boucle agentique tool-calling : LLM -> outils QGIS -> LLM -> reponse.
                 if not llm_installer.is_vendor_ready():
-                    self._send_json(handler, 503, {"ok": False, "error": "gateway_not_ready"})
+                    self._send_json(handler, 503, {"ok": False, "error": "gateway_not_ready",
+                        "local_available": True, "hint": "Essaie « Liste les couches » ou « Contrôle Parcelles »."})
                     return True
 
                 messages = body.get("messages") or []
@@ -4320,19 +4388,18 @@ class ThreadedAssetServer:
                 api_keys = body.get("api_keys", {}) or {}
                 model = body.get("model", "smart-default")
                 # Autonomie multi-etapes : defaut genereux, plafond dur a 100.
-                max_iters = min(int(body.get("max_iters", 30)), 100)
-                auto_mode = bool(body.get("auto_mode", False))
+                max_iters = body.get("max_iters", 30)
+                auto_mode = body.get("auto_mode", False)
                 system = body.get("system")
                 stream = bool(body.get("stream", False))
                 # Le bridge QGIS est servi par ce meme serveur (multi-thread) : on
                 # route les appels d'outils vers notre propre hote.
-                host = handler.headers.get("Host", "127.0.0.1")
-                bridge_url = f"http://{host}"
+                bridge_url = f"http://127.0.0.1:{self.port}"
 
                 try:
-                    from agent_tools import run_tool_loop
-                except ImportError:
                     from .agent_tools import run_tool_loop
+                except ImportError:
+                    from agent_tools import run_tool_loop
 
                 if stream:
                     self._stream_agent_response(
@@ -4347,7 +4414,7 @@ class ThreadedAssetServer:
                     model=model, max_iters=max_iters, auto_mode=auto_mode,
                     system=system, bridge_url=bridge_url,
                 )
-                self._send_json(handler, 200, {"ok": True, "result": result})
+                self._send_agent_result(handler, result)
                 return True
 
             if route == "/api/llm/agent/respond":
@@ -4358,14 +4425,15 @@ class ThreadedAssetServer:
                     self._send_json(handler, 400, {"ok": False, "error": "session_id et selected_option requis"})
                     return True
                 try:
-                    from agent_tools import resume_tool_loop
-                except ImportError:
                     from .agent_tools import resume_tool_loop
+                except ImportError:
+                    from agent_tools import resume_tool_loop
                 result = resume_tool_loop(session_id, selected_option)
                 if "error" in result:
-                    self._send_json(handler, 404, {"ok": False, "error": result["error"]})
+                    status = 400 if result.get("reason") == "invalid_choice" else 404
+                    self._send_json(handler, status, {"ok": False, "error": result["error"]})
                     return True
-                self._send_json(handler, 200, {"ok": True, "result": result})
+                self._send_agent_result(handler, result)
                 return True
 
             if route == "/api/llm/critiqueView":
@@ -4666,11 +4734,10 @@ class ThreadedAssetServer:
                 return True
 
             return False
-        except Exception as exc:
+        except Exception:
             self._send_json(handler, 500, {
                 "ok": False,
-                "error": str(exc),
-                "traceback": traceback.format_exc(),
+                "error": "Le traitement a échoué. Vérifie les paramètres et le fournisseur.",
             })
             return True
 
@@ -4695,9 +4762,9 @@ class ThreadedAssetServer:
     ):
         """Stream SSE de la boucle agentique (iteration/tool_start/tool_result/final)."""
         try:
-            from agent_tools import run_tool_loop
-        except ImportError:
             from .agent_tools import run_tool_loop
+        except ImportError:
+            from agent_tools import run_tool_loop
 
         self._sse_start(handler)
         try:
@@ -4715,6 +4782,8 @@ class ThreadedAssetServer:
                 "content": result.get("content", ""),
                 "iterations": result.get("iterations", 0),
                 "trace_len": len(result.get("trace", [])),
+                **{k: result[k] for k in ("status", "reason", "paused", "tool_calls", "session_id")
+                   if k in result},
             })
         except Exception as exc:  # noqa: BLE001
             try:

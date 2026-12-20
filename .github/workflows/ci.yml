@@ -100,9 +100,8 @@ jobs:
       - name: Score known answers to check the scorer (not a product quality metric)
         run: python evals/gsie_spatial/run.py run --mode oracle-smoke --fail-under 1
       - name: Deterministic intent parser regression floor (not an LLM score)
-        # Existing baseline: 12/18 exact matches, 66.67%. New regressions fail;
-        # a passing floor does not imply the baseline is acceptable for release.
-        run: python evals/gsie_spatial/run.py run --mode intent-baseline --fail-under 0.66
+        # 18 synthetic intent cases only. The real QGIS smoke is separate.
+        run: python evals/gsie_spatial/run.py run --mode intent-baseline --fail-under 1
 
   artifact:
     name: Artefact (build reproductible + tests sur le ZIP)
@@ -148,6 +147,7 @@ jobs:
         run: |
           cp -r tests artifact-check/tests
           cd artifact-check
+          python -m pytest -q tests/test_local_assistant.py tests/test_metric_buffer.py tests/test_layer_comparison.py
           python -m pytest -q \
             tests/test_bridge_http.py \
             tests/test_script_validation.py \

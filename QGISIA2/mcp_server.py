@@ -43,7 +43,7 @@ import json
 import math
 import os
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Callable, Optional
 
 try:
     from . import bridge_http
@@ -224,6 +224,24 @@ TOOL_CATALOG: list[McpToolSpec] = [
         input_schema={"type": "object", "properties": {}},
         endpoint="/api/qgis/getLayersList",
         payload_builder=lambda _args: {},
+    ),
+    McpToolSpec(
+        name="getLayerReferences",
+        description="Lister les couches avec identifiants, SCR et nombres d’entités pour choisir une couche sans ambiguïté.",
+        input_schema={"type": "object", "properties": {}},
+        endpoint="/api/qgis/getLayerReferences",
+        payload_builder=lambda _args: {},
+    ),
+    McpToolSpec(
+        name="compareLayerVersions",
+        description="Comparer deux versions vectorielles par identifiant stable, sans modifier les sources. Géométries WKB exactes.",
+        input_schema={
+            "type": "object",
+            "properties": {k: {"type": "string"} for k in ("beforeId", "afterId", "key")},
+            "required": ["beforeId", "afterId", "key"],
+        },
+        endpoint="/api/qgis/compareLayerVersions",
+        payload_builder=_direct_payload,
     ),
     McpToolSpec(
         name="runScript",
@@ -547,7 +565,7 @@ TOOL_CATALOG: list[McpToolSpec] = [
         name="bufferLayer",
         description=(
             "Creer une zone tampon (buffer) autour des entites d'une couche vectorielle "
-            "(ex: buffer de 500 m autour des ecoles). Distance dans l'unite du CRS."
+            "en mètres, uniquement dans un SCR projeté métrique. Résultat temporaire."
         ),
         input_schema={
             "type": "object",
