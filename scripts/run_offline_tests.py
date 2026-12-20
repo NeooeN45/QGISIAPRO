@@ -11,6 +11,17 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 OFFLINE_SPATIAL_TESTS = (
+    "tests/test_agent_tools.py",
+    "tests/test_agent_stream_events.py",
+    "tests/test_ask_user.py",
+    "tests/test_agent_tool_lifecycle.py",
+    "tests/test_gateway_runtime.py",
+    "tests/test_gateway_installation.py",
+    "tests/test_gateway_tool_routing.py",
+    "tests/test_intent_autonomy.py",
+    "tests/test_metric_buffer.py",
+    "tests/test_layer_comparison.py",
+    "tests/test_local_assistant.py",
     "tests/test_geo_utils.py",
     "tests/test_change_classes.py",
     "tests/test_classification.py",
